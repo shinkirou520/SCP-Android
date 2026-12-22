@@ -1,74 +1,70 @@
 package info.free.scp.data.detail
 
-import info.free.scp.ScpApplication
-import info.free.scp.bean.CommentModel
-import info.free.scp.bean.ScpModel
-import info.free.scp.data.catalog.ScpCatalogRepository
+import info.free.scp.Startup
 import info.free.scp.db.DetailDatabase
 import info.free.scp.service.HttpManager
-import info.free.scp.util.Utils
 import info.free.scp.util.normalizeLink
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import retrofit2.HttpException
 
-internal class DetailRepository {
-    private val catalogRepository = ScpCatalogRepository()
-
-    fun getDocumentByLink(link: String): ScpModel? = catalogRepository.getDocumentByLink(link)
-
-    fun getNextDocument(index: Int, type: Int): ScpModel? = catalogRepository.getNextDocument(index, type)
-
-    fun getPreviousDocument(index: Int, type: Int): ScpModel? = catalogRepository.getPreviousDocument(index, type)
-
-    fun loadOfflineDetail(link: String): DetailReadResult {
-        return try {
-            val dao = DetailDatabase.getInstance()?.detailDao() ?: return DetailReadResult.Missing
-            val key = normalizeLink(link)
-            // Newly published parts use canonical keys. Prefer those over unowned legacy aliases.
-            classifyDetail(dao.getArticle(key) ?: dao.getLegacyArticle(key))
-        } catch (failure: Exception) {
-            classifyDetail(null, failure)
+/** 正文：本地库优先，没有时联网。 */
+internal object DetailRepository {
+    suspend fun load(link: String): DetailReadResult = when (val local = loadOffline(link)) {
+        is DetailReadResult.Hit -> local
+        else -> when (val online = loadOnline(link)) {
+            // 联网失败时，本地库明确记录的“不存在”更有用
+            DetailReadResult.Failed -> if (local == DetailReadResult.NotFound) local else online
+            else -> online
         }
     }
 
-    fun isNetworkAvailable(): Boolean = Utils.enabledNetwork(ScpApplication.context)
+    suspend fun loadOffline(link: String): DetailReadResult {
+        Startup.await()
+        return withContext(Dispatchers.IO) {
+            try {
+                val dao = DetailDatabase.getInstance()?.detailDao() ?: return@withContext DetailReadResult.Missing
+                val key = normalizeLink(link)
+                // 新发布的分块用规范链接，优先于旧库里的别名
+                classifyDetail(dao.getArticle(key) ?: dao.getLegacyArticle(key))
+            } catch (failure: Exception) {
+                classifyDetail(null, failure)
+            }
+        }
+    }
 
-    suspend fun loadOnlineDetail(link: String): DetailReadResult {
+    suspend fun loadOnline(link: String): DetailReadResult = withContext(Dispatchers.IO) {
         val path = DetailLinkResolver.toApiPath(link)
-        return try {
-            val response = HttpManager.instance.getDetail(path)
+        try {
+            val response = HttpManager.api.getDetail(path)
+            val html = (response.results as List<String?>?)?.firstOrNull()
             when {
                 response.code == 404 -> DetailReadResult.NotFound
                 !response.error.isNullOrEmpty() -> DetailReadResult.Failed
-                else -> {
-                    val html = response.results.firstOrNull()
-                    if (html.isNullOrBlank() || html.trim() == "null") return DetailReadResult.Missing
-                    val tags = loadOnlineTags(path)
-                    DetailReadResult.Hit(html, tags)
-                }
+                html.isNullOrBlank() || html.trim() == "null" -> DetailReadResult.Missing
+                else -> DetailReadResult.Hit(html, null)
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: HttpException) {
             if (failure.code() == 404) DetailReadResult.NotFound else DetailReadResult.Failed
-        } catch (failure: Exception) {
+        } catch (_: Exception) {
             DetailReadResult.Failed
         }
     }
 
-    private suspend fun loadOnlineTags(path: String): String? = try {
-        HttpManager.instance.getTag(path).results.firstOrNull()
-    } catch (cancelled: CancellationException) {
-        throw cancelled
-    } catch (failure: Exception) {
-        null
-    }
-
-    suspend fun loadComment(link: String): List<CommentModel> = try {
-        HttpManager.instance.getComment(DetailLinkResolver.toApiPath(link)).results
-    } catch (cancelled: CancellationException) {
-        throw cancelled
-    } catch (failure: Exception) {
-        emptyList()
+    /** 目录库没有标签时的补充。 */
+    suspend fun loadOnlineTags(link: String): List<String> = withContext(Dispatchers.IO) {
+        try {
+            parseTags(HttpManager.api.getTag(DetailLinkResolver.toApiPath(link)).results.firstOrNull())
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            emptyList()
+        }
     }
 }
+
+internal fun parseTags(raw: String?): List<String> =
+    raw.orEmpty().split(',', '，', ' ').map { it.trim() }.filter { it.isNotEmpty() && it != "null" }.distinct()

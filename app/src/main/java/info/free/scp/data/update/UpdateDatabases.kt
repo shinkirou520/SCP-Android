@@ -5,13 +5,10 @@ import android.database.DatabaseErrorHandler
 import android.database.sqlite.SQLiteDatabase
 import android.util.Log
 import androidx.room.RoomDatabase
-import info.free.scp.SCPConstants.AppMode.OFFLINE
-import info.free.scp.SCPConstants.AppMode.ONLINE
 import info.free.scp.SCPConstants.DETAIL_DB_NAME
 import info.free.scp.SCPConstants.SCP_DB_NAME
 import info.free.scp.db.DetailDatabase
 import info.free.scp.db.ScpDatabase
-import info.free.scp.util.PreferenceUtil
 import java.io.File
 import java.io.InputStream
 import java.util.Locale
@@ -216,8 +213,6 @@ internal class UpdateDatabases(private val context: Context) {
                     report("本地正文库无法读取，已使用在线阅读")
                 }.isSuccess
         }
-        val mode = if (DetailDatabase.ready) OFFLINE else ONLINE
-        if (PreferenceUtil.getAppMode() != mode) PreferenceUtil.setAppMode(mode)
     }
 
     private fun bundledCatalogVersion(): CatalogVersion =
@@ -308,7 +303,6 @@ internal class UpdateDatabases(private val context: Context) {
             return@synchronized
         }
         DetailDatabase.ready = true
-        PreferenceUtil.setAppMode(OFFLINE)
     }
 
     fun withDetailTarget(merge: (File) -> Unit) {

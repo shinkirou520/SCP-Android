@@ -15,17 +15,10 @@ const val USER_SETTINGS_FILE = "level"
 const val KEY_USER_CODE = "user_code"
 const val USER_CODE_BOUND = 600
 
-val DETAIL_TEXT_SIZES = listOf(12, 14, 16, 18, 20)
 const val DEFAULT_DETAIL_TEXT_SIZE = 16
 
 /** 正文字号以 "16px" 字符串存储（DropDownPreference 的 entryValues），详情页直接拼进 CSS。 */
 fun textSizeToStored(size: Int): String = "${size}px"
-
-/** 旧值不在档位内（或无法解析）时取最近的档位，空值回到默认 16。 */
-fun storedToTextSize(stored: String?): Int {
-    val parsed = stored?.trim()?.removeSuffix("px")?.toIntOrNull() ?: return DEFAULT_DETAIL_TEXT_SIZE
-    return DETAIL_TEXT_SIZES.minByOrNull { kotlin.math.abs(it - parsed) } ?: DEFAULT_DETAIL_TEXT_SIZE
-}
 
 /**
  * 繁简设置。旧版 DropDownPreference 把 "0"/"1" 以 **字符串** 存入，而旧的 `PreferenceUtil.getHanzType()` 用 getInt 读取，

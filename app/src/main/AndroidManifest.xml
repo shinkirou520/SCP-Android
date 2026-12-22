@@ -1,128 +1,48 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    xmlns:tools="http://schemas.android.com/tools">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.INTERNET" />
-    <uses-permission
-        android:name="android.permission.WRITE_EXTERNAL_STORAGE"
-        android:maxSdkVersion="28" />
-    <uses-permission
-        android:name="android.permission.READ_EXTERNAL_STORAGE"
-        android:maxSdkVersion="28" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
-    <uses-permission android:name="android.permission.ACCESS_ALL_DOWNLOADS" />
 
     <application
         android:name=".ScpApplication"
-        android:fullBackupOnly="true"
-        android:hardwareAccelerated="true"
+        android:allowBackup="true"
+        android:dataExtractionRules="@xml/data_extraction_rules"
         android:enableOnBackInvokedCallback="true"
-        android:icon="@drawable/ic_launcher"
+        android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
-        android:networkSecurityConfig="@xml/network_security_config"
-        android:roundIcon="@drawable/ic_launcher"
         android:supportsRtl="true"
         android:theme="@style/AppTheme"
         android:usesCleartextTraffic="false">
 
-        <activity android:name=".view.feed.FeedActivity" />
-        <activity android:name=".view.category.DocListActivity" />
-        <activity android:name=".view.category.GroupListActivity" />
-        <activity android:name=".view.feed.TopRatedActivity" />
-        <activity android:name=".view.random.RandomActivity" />
+        <!-- 旋转、分屏、折叠和日夜切换都由 Compose 处理，不重建 Activity，WebView 的阅读位置因此不丢 -->
         <activity
             android:name=".MainActivity"
-            android:configChanges="orientation|keyboardHidden"
+            android:configChanges="colorMode|density|fontScale|keyboard|keyboardHidden|layoutDirection|locale|navigation|orientation|screenLayout|screenSize|smallestScreenSize|uiMode"
             android:exported="true"
-            android:label="@string/app_name"
-            android:screenOrientation="portrait"
+            android:launchMode="singleTask"
             android:theme="@style/Theme.App.Splash"
-            tools:ignore="LockedOrientationActivity">
+            android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
-                <action android:name="android.intent.action.VIEW" />
-
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-        </activity>
-        <activity android:name=".view.detail.DetailActivity" />
-        <activity android:name=".view.base.BaseActivity" />
-        <activity
-            android:name=".view.user.AboutAppActivity"
-            android:exported="true">
+            <!-- 在系统设置里允许后，中分站链接可以直接用本应用打开 -->
             <intent-filter>
-                <action android:name="info.free.scp.view.user.AboutAppActivity" />
-
+                <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="http" />
+                <data android:scheme="https" />
+                <data android:host="scp-wiki-cn.wikidot.com" />
+            </intent-filter>
+            <!-- 从其他应用分享文章链接过来 -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
             </intent-filter>
         </activity>
-        <activity
-            android:name=".view.user.DonationQrActivity"
-            android:exported="true">
-            <intent-filter>
-                <action android:name="info.free.scp.view.user.AboutMeActivity" />
-
-                <category android:name="android.intent.category.DEFAULT" />
-            </intent-filter>
-        </activity> <!-- <service -->
-        <!-- android:name=".service.InitDetailService" -->
-        <!-- android:enabled="true" /> -->
-        <activity android:name=".view.search.SearchActivity" />
-        <activity android:name=".view.later.LikeListActivity" />
-        <activity
-            android:name=".view.user.LaterAndHistoryActivity"
-            android:exported="true">
-            <intent-filter>
-                <action android:name="info.free.scp.view.user.LaterAndHistoryActivity" />
-
-                <category android:name="android.intent.category.DEFAULT" />
-            </intent-filter>
-        </activity>
-        <activity
-            android:name=".view.user.GameListActivity"
-            android:exported="true">
-            <intent-filter>
-                <action android:name="info.free.scp.view.game.GameListActivity" />
-
-                <category android:name="android.intent.category.DEFAULT" />
-            </intent-filter>
-        </activity>
-        <activity
-            android:name=".view.user.SettingsActivity"
-            android:exported="true"
-            android:label="@string/title_activity_settings">
-            <intent-filter>
-                <action android:name="info.free.scp.view.user.SettingsActivity" />
-
-                <category android:name="android.intent.category.DEFAULT" />
-            </intent-filter>
-        </activity>
-        <activity
-            android:name=".view.home.DirectActivity"
-            android:exported="true" />
-        <activity
-            android:name=".view.draft.DraftEditActivity"
-            android:exported="true">
-            <intent-filter>
-                <action android:name="info.free.scp.view.draft.DraftEditActivity" />
-
-                <category android:name="android.intent.category.DEFAULT" />
-            </intent-filter>
-        </activity>
-        <activity android:name=".view.draft.DraftListActivity" />
-        <activity android:name=".view.user.DownloadActivity" />
-        <activity android:name=".view.user.PortalListActivity" />
-        <activity android:name=".view.feed.TopRatedListActivity" />
-        <activity android:name=".view.user.DonationActivity" />
-        <activity android:name=".view.tag.TagDetailActivity" />
-        <activity android:name=".view.tag.TagCloudActivity" />
-        <activity android:name=".view.home.PrivacyActivity" />
-        <activity android:name=".view.user.OtherAppActivity" />
-
-        <meta-data
-            android:name="android.webkit.WebView.EnableSafeBrowsing"
-            android:value="true" />
 
         <provider
             android:name="androidx.core.content.FileProvider"
@@ -131,24 +51,18 @@
             android:grantUriPermissions="true">
             <meta-data
                 android:name="android.support.FILE_PROVIDER_PATHS"
-                android:resource="@xml/gdt_file_path" />
-        </provider> <!-- ad -->
+                android:resource="@xml/file_paths" />
+        </provider>
+
         <receiver
             android:name=".ScpWidgetProvider"
-            android:exported="true">
+            android:exported="false">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
-                <action android:name="com.seewo.homewidgets.action.CLICK" />
             </intent-filter>
-
             <meta-data
                 android:name="android.appwidget.provider"
                 android:resource="@xml/widget_info" />
         </receiver>
-
-        <uses-library
-            android:name="org.apache.http.legacy"
-            android:required="false" />
     </application>
-
 </manifest>

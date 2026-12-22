@@ -42,8 +42,8 @@ import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 
 /*
- * Compose 侧弹窗 / 面板 / 菜单的统一封装（View 侧见 util/ScpDialogs.kt）。
- * 全部是 material3 组件，颜色取 MaterialTheme.colorScheme，日夜由 MainTheme 决定。
+ * Compose 侧弹窗 / 面板 / 菜单的统一封装。
+ * 全部是 material3 组件，颜色取 MaterialTheme.colorScheme，日夜由 AppTheme 决定。
  *
  * 选哪个：
  * - 需要用户确认一个决定（含危险操作）→ ScpConfirmDialog；危险操作 destructive = true，确认键用错误色。

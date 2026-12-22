@@ -1,60 +1,11 @@
 package info.free.scp
 
 object SCPConstants {
-    const val PACKAGE_NAME = "info.free.scp"
     const val SCP_DB_NAME = "scp_category_v2.db"
     const val DETAIL_DB_NAME = "scp_detail_v2.db"
     const val INFO_DB_NAME = "scp_info.db"
     const val LEVEL_PREF_NAME = "level.xml"
     const val APP_PREF_NAME = "app.xml"
-    const val PUBLIC_DIR_NAME = "scp_reader"
-    const val FREE_TIME = 1619668800000
-
-    object AppMode {
-        const val ONLINE = 0
-        const val OFFLINE = 1
-    }
-
-    object OrderType {
-        const val ASC = 1
-        const val DESC = -1
-    }
-
-    object SearchType {
-        const val TITLE = 0
-        const val CONTENT = 1
-        const val TAG = 2
-    }
-
-    object Entry {
-        const val SCP_DOC = 1001
-        const val SCP_CN_DOC = 1002
-        const val STORY_DOC = 1003
-        const val GOI_DOC = 1004
-        const val ART_DOC = 1005
-        const val WANDER_DOC = 1006
-        const val LIBRARY_DOC = 1007
-        const val INTERNATIONAL_DOC = 1008
-        const val INFORMATION_DOC = 1009
-    }
-
-    object Category {
-        const val SERIES = 1
-        const val SERIES_CN = 2
-        const val JOKE = 101
-        const val SCP_EX = 102
-        const val TALES = 99
-        const val TALES_CN = 98
-        const val TALES_BY_TIME = 97
-        const val SETTINGS = 106
-        const val SETTINGS_CN = 107
-        const val STORY_SERIES = 108
-        const val STORY_SERIES_CN = 109
-        const val CONTEST = 110
-        const val CONTEST_CN = 111
-        const val WANDER = 10
-        const val WANDER_CN = 11
-    }
 
     object ScpType {
         const val SAVE_SERIES = 1
@@ -85,23 +36,11 @@ object SCPConstants {
         const val SAVE_OFFSET = 100
     }
 
-    const val SCP_SITE_URL = "http://scp-wiki-cn.wikidot.com"
-
-    object RequestCode {
-        const val REQUEST_PICTURE_DIR = 2
-    }
+    const val SCP_SITE_URL = "https://scp-wiki-cn.wikidot.com"
 
     const val HISTORY_TYPE = 0
     const val LATER_TYPE = 1
 
     const val SIMPLE = 0
     const val TRADITIONAL = 1
-
-    const val LATEST_CREATED = -2
-    const val LATEST_TRANSLATED = -3
-    const val TOP_RATED_ALL = 0
-    const val TOP_RATED_SCP = 1
-    const val TOP_RATED_TALES = 2
-    const val TOP_RATED_GOI = 3
-    const val TOP_RATED_WANDERS = 4
 }

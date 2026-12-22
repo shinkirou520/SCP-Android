@@ -1,6 +1,6 @@
 package info.free.scp.db
 
-import androidx.lifecycle.LiveData
+import kotlinx.coroutines.flow.Flow
 import androidx.room.Dao
 import androidx.room.Update
 import info.free.scp.data.draft.INSERT_DRAFT_SQL
@@ -19,10 +19,10 @@ interface DraftDao {
     fun update(info: DraftModel): Int
 
     @Query("SELECT * FROM draft ORDER BY lastModifyTime DESC;")
-    fun getAllDraft(): LiveData<List<DraftModel>>
+    fun getAllDraft(): Flow<List<DraftModel>>
 
     @Query("SELECT * FROM draft WHERE draftId = :draftId;")
-    fun getDraft(draftId: Int): DraftModel
+    fun getDraft(draftId: Int): DraftModel?
 
     @Query("DELETE FROM draft WHERE draftId = :draftId")
     fun delete(draftId: Int)

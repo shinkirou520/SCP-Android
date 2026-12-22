@@ -1,8 +1,5 @@
 plugins {
     id 'com.android.application'
-    // Add the Google services Gradle plugin
-    id 'com.google.gms.google-services'
-    // Add the Crashlytics Gradle plugin
 }
 apply plugin: 'kotlinx-serialization'
 apply plugin: 'com.google.devtools.ksp'
@@ -34,136 +31,117 @@ androidComponents {
     }
 }
 
+// 自用签名：根目录放 keystore.properties（storeFile/storePassword/keyAlias/keyPassword）即用自己的密钥，
+// 没有时 release 用本机 debug 密钥，仍可直接安装。
+def keystoreFile = rootProject.file('keystore.properties')
+def keystore = new Properties()
+if (keystoreFile.isFile()) keystoreFile.withInputStream { keystore.load(it) }
+
 android {
-    compileSdk = 37
+    namespace = 'info.free.scp'
+    compileSdk {
+        version = release(37) { minorApiLevel = 2 } // Compose 1.13 要求 37.1 以上
+    }
 
     defaultConfig {
-        applicationId = 'info.free.scp'
-        minSdk = 21
+        // 与原版包名不同，可以和原版同时安装；用户数据通过应用内备份迁移
+        applicationId = 'info.free.scp.reader'
+        minSdk = 31
         targetSdk = 37
-        versionCode = 34
-        versionName = '0.3.6'
-        testInstrumentationRunner = 'androidx.test.runner.AndroidJUnitRunner'
-        multiDexEnabled = true
-        ndk.abiFilters 'armeabi-v7a', 'arm64-v8a', 'x86_64'
+        versionCode = 100
+        versionName = '1.0.0'
+        ndk.abiFilters 'arm64-v8a', 'x86_64'
+    }
+    signingConfigs {
+        if (keystoreFile.isFile()) {
+            personal {
+                storeFile = rootProject.file(keystore['storeFile'])
+                storePassword = keystore['storePassword']
+                keyAlias = keystore['keyAlias']
+                keyPassword = keystore['keyPassword']
+            }
+        }
     }
     buildTypes {
         debug {
+            applicationIdSuffix = '.debug'
         }
         release {
             minifyEnabled = true
             shrinkResources = true
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
-        }
-        releaseStaging {
-            minifyEnabled = true
-            shrinkResources = true
-            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
-        }
-    }
-    flavorDimensions += 'channel'
-    flavorDimensions += "version"
-    productFlavors {
-        Test {
-            dimension = 'version'
-            versionNameSuffix = "-test"
-        }
-        Production {
-            dimension = 'version'
-        }
-        Default {
-            dimension = 'channel'
-        }
-        firim {
-            dimension = 'channel'
-        }
-        GooglePlay {
-            dimension = 'channel'
-        }
-        Github {
-            dimension = 'channel'
+            signingConfig = signingConfigs.findByName('personal') ?: signingConfigs.debug
         }
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-
     buildFeatures {
         buildConfig = true
-        // Enables Jetpack Compose for this module
         compose = true
     }
-    namespace = 'info.free.scp'
-    lint {
-        abortOnError = false
-        checkReleaseBuilds = false
+    testOptions {
+        unitTests {
+            includeAndroidResources = true
+            all {
+                maxParallelForks = Math.max(1, Runtime.runtime.availableProcessors().intdiv(2))
+                // -Pscreenshots 时把 ScreensTest 的截图写到 build/screenshots
+                systemProperty 'roborazzi.test.record', providers.gradleProperty('screenshots').isPresent()
+            }
+        }
     }
-}
-
-// material3 1.4.0 间接要求 lifecycle-common-java8:2.9.4。该模块从 2.8 起只是空壳（DefaultLifecycleObserver 已并入
-// lifecycle-common），离线缓存里也没有这个版本，排除后不影响运行。
-configurations.configureEach {
-    exclude group: 'androidx.lifecycle', module: 'lifecycle-common-java8'
+    lint {
+        abortOnError = true
+        checkReleaseBuilds = false
+        disable 'GradleDependency', 'NewerVersionAvailable', 'AndroidGradlePluginVersion'
+    }
 }
 
 dependencies {
-
-    implementation fileTree(include: ['*.jar'], dir: 'libs')
-//    implementation fileTree(include: ['*.aar'], dir: 'libs')
+    implementation fileTree(include: ['*.jar'], dir: 'libs') // 繁简转换
 
     implementation 'org.jetbrains.kotlinx:kotlinx-serialization-json:1.13.0'
-    implementation 'androidx.appcompat:appcompat:1.7.1'
-    implementation 'androidx.preference:preference-ktx:1.2.1'
-    implementation 'com.google.android.material:material:1.13.0'
-    implementation 'androidx.constraintlayout:constraintlayout:2.2.2'
-    testImplementation 'junit:junit:4.13.2'
-    testImplementation 'org.xerial:sqlite-jdbc:3.54.1.0'
-    androidTestImplementation 'androidx.test:runner:1.7.0'
-    androidTestImplementation 'androidx.test.espresso:espresso-core:3.7.0'
+    implementation 'androidx.core:core-ktx:1.20.0'
+    implementation 'androidx.core:core-splashscreen:1.2.0'
+    implementation 'androidx.documentfile:documentfile:1.1.0'
+    implementation 'androidx.profileinstaller:profileinstaller:1.4.1'
+    implementation 'androidx.webkit:webkit:1.18.0'
+
+    implementation platform('androidx.compose:compose-bom:2026.12.00')
+    implementation 'androidx.compose.ui:ui'
+    implementation 'androidx.compose.foundation:foundation'
+    implementation 'androidx.compose.material3:material3'
+    implementation 'androidx.compose.material:material-icons-extended'
+    implementation 'androidx.compose.ui:ui-tooling-preview'
+    debugImplementation 'androidx.compose.ui:ui-tooling'
+
+    implementation 'androidx.activity:activity-compose:1.13.1'
+    implementation 'androidx.lifecycle:lifecycle-runtime-compose:2.11.1'
+    implementation 'androidx.lifecycle:lifecycle-viewmodel-compose:2.11.1'
+    implementation 'androidx.lifecycle:lifecycle-viewmodel-navigation3:2.11.1'
+    implementation 'androidx.navigation3:navigation3-runtime:1.2.2'
+    implementation 'androidx.navigation3:navigation3-ui:1.2.2'
+
+    implementation 'androidx.room:room-runtime:2.8.5'
+    implementation 'androidx.room:room-ktx:2.8.5'
+    ksp 'androidx.room:room-compiler:2.8.5'
+
     implementation 'com.squareup.retrofit2:retrofit:3.0.0'
     implementation 'com.squareup.retrofit2:converter-gson:3.0.0'
     implementation 'com.squareup.okhttp3:okhttp:5.5.1'
+    implementation 'org.jsoup:jsoup:1.24.1' // 解析评论页
+    implementation 'io.coil-kt.coil3:coil-compose:3.7.0'
+    implementation 'io.coil-kt.coil3:coil-network-okhttp:3.7.0'
 
-    implementation 'androidx.core:core-ktx:1.17.0'
-    // 升级之后字段必须标注是否可为null
-    implementation "androidx.room:room-runtime:2.7.2"
-    ksp "androidx.room:room-compiler:2.7.2"
-    implementation "androidx.room:room-ktx:2.7.2"
-
-    implementation platform('androidx.compose:compose-bom:2025.11.01')
-    implementation 'androidx.compose.ui:ui'
-    implementation 'androidx.compose.ui:ui-tooling-preview'
-    debugImplementation 'androidx.compose.ui:ui-tooling'
-    implementation 'androidx.compose.foundation:foundation'
-    implementation 'androidx.compose.material3:material3'
-    // Integration with activities
-    implementation 'androidx.activity:activity-compose:1.11.0'
-    // Integration with ViewModels
-    implementation 'androidx.lifecycle:lifecycle-viewmodel-compose:2.9.4'
-    implementation 'androidx.navigation:navigation-compose:2.9.8'
-    // Integration with observables
-    implementation 'androidx.compose.runtime:runtime-livedata'
-
-    implementation 'androidx.lifecycle:lifecycle-viewmodel-ktx:2.9.4'
-    implementation 'androidx.lifecycle:lifecycle-livedata-ktx:2.9.4'
-    implementation 'androidx.lifecycle:lifecycle-runtime-ktx:2.9.4'
-//    implementation 'com.youth.banner:banner:2.1.0'
-
-    // firebase
-    implementation platform('com.google.firebase:firebase-bom:33.16.0')
-    implementation 'com.google.firebase:firebase-analytics'
-    implementation 'com.google.firebase:firebase-database'
-
-    // Material design icons
-    implementation 'androidx.compose.material:material-icons-core'
-    implementation 'androidx.compose.material:material-icons-extended'
-
-    // Coil
-    implementation("io.coil-kt:coil-compose:2.7.0")
-
-    // https://mvnrepository.com/artifact/org.jsoup/jsoup
-    implementation("org.jsoup:jsoup:1.24.1")
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.2'
+    testImplementation 'org.xerial:sqlite-jdbc:3.54.1.0'
+    testImplementation 'org.robolectric:robolectric:4.18.1'
+    testImplementation 'io.github.takahirom.roborazzi:roborazzi:1.82.0'
+    testImplementation platform('androidx.compose:compose-bom:2026.12.00')
+    testImplementation 'androidx.compose.ui:ui-test-junit4'
+    debugImplementation 'androidx.compose.ui:ui-test-manifest'
 }
 
 ksp {

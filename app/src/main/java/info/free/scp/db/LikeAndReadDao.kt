@@ -1,17 +1,16 @@
 package info.free.scp.db
 
-import androidx.lifecycle.LiveData
 import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy.Companion.REPLACE
 import androidx.room.Query
-import androidx.room.Delete
 import info.free.scp.bean.ScpLikeBox
 import info.free.scp.bean.ScpLikeModel
+import kotlinx.coroutines.flow.Flow
 
-/**
- * 读过和like信息
- */
+data class BoxCount(val boxId: Int, val count: Int)
+
+/** 收藏、已读标记和收藏夹。 */
 @Dao
 interface LikeAndReadDao {
     @Insert(onConflict = REPLACE)
@@ -24,46 +23,34 @@ interface LikeAndReadDao {
     fun getInfoByLink(link: String): ScpLikeModel?
 
     @Query("SELECT * FROM like_table WHERE link = :link LIMIT 1")
-    fun getLiveInfoByLink(link: String): LiveData<ScpLikeModel>?
+    fun observe(link: String): Flow<ScpLikeModel?>
 
-    @Query("SELECT `like` FROM like_table WHERE link = :link LIMIT 1")
-    fun getLikeByLink(link: String): Boolean?
-
-    @Query("SELECT hasRead FROM like_table WHERE link = :link LIMIT 1")
-    fun getHasReadByLink(link: String): Boolean?
-
-    @Query("SELECT * FROM like_table WHERE `like` = 1")
-    fun getLikeList(): List<ScpLikeModel>
-
-    @Query("SELECT * FROM like_table WHERE `like` = 1 AND `boxId` = :boxId")
+    @Query("SELECT * FROM like_table WHERE `like` = 1 AND boxId = :boxId ORDER BY title")
     fun getLikeListByBoxId(boxId: Int): List<ScpLikeModel>
 
-    @Delete
-    fun deleteLike(like: ScpLikeModel)
+    /** 旧数据里 boxId 可能是 0 或指向已删除的收藏夹，这些收藏归入默认收藏夹显示。 */
+    @Query("SELECT * FROM like_table WHERE `like` = 1 AND (boxId = :boxId OR " +
+        "(:boxId = 1 AND boxId NOT IN (SELECT id FROM like_box_table))) ORDER BY title")
+    fun observeBox(boxId: Int): Flow<List<ScpLikeModel>>
 
-    @Query("SELECT * FROM like_table WHERE `like` = 1 ORDER BY title")
-    fun getOrderedLikeList(): List<ScpLikeModel>
+    @Query("SELECT CASE WHEN boxId IN (SELECT id FROM like_box_table) THEN boxId ELSE 1 END AS boxId, " +
+        "count(*) AS count FROM like_table WHERE `like` = 1 GROUP BY 1")
+    fun observeBoxCounts(): Flow<List<BoxCount>>
 
-    @Query("SELECT * FROM like_table WHERE hasRead = 1")
-    fun getHasReadList(): List<ScpLikeModel>
+    @Query("SELECT link FROM like_table WHERE hasRead = 1")
+    fun observeReadLinks(): Flow<List<String>>
 
-    @Query("SELECT count(*) FROM like_table WHERE `like` = 1")
-    fun getLikeCount(): Int
+    @Query("SELECT link FROM like_table WHERE `like` = 1")
+    fun observeLikedLinks(): Flow<List<String>>
 
-    @Query("SELECT count(*) FROM like_table WHERE hasRead = 1")
-    fun getReadCount(): Int
-
-    @Query("DELETE FROM like_table")
-    fun clear()
-
-    @Query("SELECT * FROM like_box_table;")
+    @Query("SELECT * FROM like_box_table ORDER BY id")
     fun getLikeBox(): List<ScpLikeBox>
 
-    @Query("SELECT * FROM like_box_table;")
-    fun getLiveLikeBox(): LiveData<List<ScpLikeBox>>
+    @Query("SELECT * FROM like_box_table ORDER BY id")
+    fun observeBoxes(): Flow<List<ScpLikeBox>>
 
     @Query("SELECT * FROM like_box_table WHERE id = :boxId")
-    fun getLikeBoxById(boxId: Int): ScpLikeBox
+    fun getLikeBoxById(boxId: Int): ScpLikeBox?
 
     @Insert(onConflict = REPLACE)
     fun saveLikeBox(box: ScpLikeBox)
@@ -71,4 +58,3 @@ interface LikeAndReadDao {
     @Query("DELETE FROM like_box_table WHERE id = :boxId")
     fun deleteLikeBoxById(boxId: Int)
 }
-

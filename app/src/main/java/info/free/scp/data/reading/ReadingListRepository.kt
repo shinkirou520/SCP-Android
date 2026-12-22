@@ -2,32 +2,23 @@ package info.free.scp.data.reading
 
 import info.free.scp.SCPConstants.HISTORY_TYPE
 import info.free.scp.SCPConstants.LATER_TYPE
-import info.free.scp.SCPConstants.OrderType.ASC
 import info.free.scp.bean.ScpLikeBox
 import info.free.scp.bean.ScpLikeModel
 import info.free.scp.bean.ScpRecordModel
 import info.free.scp.db.AppInfoDatabase
 import info.free.scp.util.normalizeLink
-
-data class ReadingDocumentStatus(
-    val isLiked: Boolean,
-    val hasRead: Boolean,
-    val isInLater: Boolean
-)
+import java.util.Date
 
 interface ReadingListDataSource {
     fun getLikeInfo(link: String): ScpLikeModel?
     fun saveLikeInfo(info: ScpLikeModel)
     fun saveLikeInfos(info: List<ScpLikeModel>)
-    fun deleteLikeInfo(info: ScpLikeModel)
     fun getRecord(link: String): ScpRecordModel?
     fun saveRecord(record: ScpRecordModel)
     fun deleteRecord(link: String, viewType: Int)
-    fun deleteRecord(record: ScpRecordModel)
-    fun getRecords(viewType: Int, order: Int): List<ScpRecordModel>
     fun clearHistory()
     fun getLikeBoxes(): List<ScpLikeBox>
-    fun getLikeBox(boxId: Int): ScpLikeBox
+    fun getLikeBox(boxId: Int): ScpLikeBox?
     fun saveLikeBox(box: ScpLikeBox)
     fun deleteLikeBox(boxId: Int)
     fun getLikeListByBoxId(boxId: Int): List<ScpLikeModel>
@@ -37,197 +28,79 @@ class RoomReadingListDataSource : ReadingListDataSource {
     private val likeDao get() = AppInfoDatabase.getInstance().likeAndReadDao()
     private val recordDao get() = AppInfoDatabase.getInstance().readRecordDao()
 
-    override fun getLikeInfo(link: String): ScpLikeModel? = likeDao.getInfoByLink(normalizeLink(link))
-
-    override fun saveLikeInfo(info: ScpLikeModel) {
-        likeDao.save(info.copy(link = normalizeLink(info.link)))
-    }
-
-    override fun saveLikeInfos(info: List<ScpLikeModel>) {
+    override fun getLikeInfo(link: String) = likeDao.getInfoByLink(normalizeLink(link))
+    override fun saveLikeInfo(info: ScpLikeModel) = likeDao.save(info.copy(link = normalizeLink(info.link)))
+    override fun saveLikeInfos(info: List<ScpLikeModel>) =
         likeDao.saveAll(info.map { it.copy(link = normalizeLink(it.link)) })
-    }
-
-    override fun deleteLikeInfo(info: ScpLikeModel) {
-        likeDao.deleteLike(info.copy(link = normalizeLink(info.link)))
-    }
-
-    override fun getRecord(link: String): ScpRecordModel? = recordDao.getInfoByLink(normalizeLink(link))
-
-    override fun saveRecord(record: ScpRecordModel) {
-        recordDao.save(record.copy(link = normalizeLink(record.link)))
-    }
-
-    override fun deleteRecord(link: String, viewType: Int) {
-        recordDao.delete(normalizeLink(link), viewType)
-    }
-
-    override fun deleteRecord(record: ScpRecordModel) {
-        recordDao.delete(record.copy(link = normalizeLink(record.link)))
-    }
-
-    override fun getRecords(viewType: Int, order: Int): List<ScpRecordModel> {
-        return if (order == ASC) {
-            recordDao.getInfoByLinkAsc(viewType)
-        } else {
-            recordDao.getInfoByLinkDesc(viewType)
-        }
-    }
-
-    override fun clearHistory() {
-        recordDao.clearHistory()
-    }
-
-    override fun getLikeBoxes(): List<ScpLikeBox> = likeDao.getLikeBox()
-
-    override fun getLikeBox(boxId: Int): ScpLikeBox = likeDao.getLikeBoxById(boxId)
-
-    override fun saveLikeBox(box: ScpLikeBox) {
-        likeDao.saveLikeBox(box)
-    }
-
-    override fun deleteLikeBox(boxId: Int) {
-        likeDao.deleteLikeBoxById(boxId)
-    }
-
-    override fun getLikeListByBoxId(boxId: Int): List<ScpLikeModel> {
-        return likeDao.getLikeListByBoxId(boxId)
-    }
+    override fun getRecord(link: String) = recordDao.getInfoByLink(normalizeLink(link))
+    override fun saveRecord(record: ScpRecordModel) = recordDao.save(record.copy(link = normalizeLink(record.link)))
+    override fun deleteRecord(link: String, viewType: Int) = recordDao.delete(normalizeLink(link), viewType)
+    override fun clearHistory() = recordDao.clearHistory()
+    override fun getLikeBoxes() = likeDao.getLikeBox()
+    override fun getLikeBox(boxId: Int) = likeDao.getLikeBoxById(boxId)
+    override fun saveLikeBox(box: ScpLikeBox) = likeDao.saveLikeBox(box)
+    override fun deleteLikeBox(boxId: Int) = likeDao.deleteLikeBoxById(boxId)
+    override fun getLikeListByBoxId(boxId: Int) = likeDao.getLikeListByBoxId(boxId)
 }
 
+/** 收藏、已读、待读和历史的写入规则。同步执行，界面通过 [UserLibrary] 在 IO 线程调用。 */
 class ReadingListRepository(
-    private val dataSource: ReadingListDataSource = RoomReadingListDataSource()
+    private val dataSource: ReadingListDataSource = RoomReadingListDataSource(),
+    private val now: () -> Date = ::Date
 ) {
-    fun getDocumentStatus(link: String): ReadingDocumentStatus {
-        val likeInfo = dataSource.getLikeInfo(link)
-        val record = dataSource.getRecord(link)
-        return ReadingDocumentStatus(
-            isLiked = likeInfo?.like == true,
-            hasRead = likeInfo?.hasRead == true,
-            isInLater = record?.viewListType == LATER_TYPE
-        )
-    }
+    private fun likeInfo(link: String, title: String) = dataSource.getLikeInfo(link)
+        ?: ScpLikeModel(normalizeLink(link), title, like = false, hasRead = false, boxId = 0)
 
-    fun getLikeInfo(link: String, title: String): ScpLikeModel {
-        return dataSource.getLikeInfo(link)
-            ?: ScpLikeModel(normalizeLink(link), title, like = false, hasRead = false, boxId = 0)
-    }
+    fun setRead(link: String, title: String, read: Boolean) =
+        dataSource.saveLikeInfo(likeInfo(link, title).copy(hasRead = read))
 
-    fun toggleRead(link: String, title: String): Boolean {
-        val current = getLikeInfo(link, title)
-        val updated = current.copy(hasRead = !current.hasRead)
-        dataSource.saveLikeInfo(updated)
-        return updated.hasRead
-    }
+    fun setLiked(link: String, title: String, boxId: Int) =
+        dataSource.saveLikeInfo(likeInfo(link, title).copy(like = true, boxId = boxId))
 
-    fun setLiked(link: String, title: String, boxId: Int) {
-        val current = getLikeInfo(link, title)
-        dataSource.saveLikeInfo(current.copy(like = true, boxId = boxId))
-    }
+    /** 取消收藏只清收藏标记，已读状态保留。 */
+    fun setUnliked(link: String, title: String) =
+        dataSource.saveLikeInfo(likeInfo(link, title).copy(like = false))
 
-    fun setUnliked(link: String, title: String) {
-        val current = getLikeInfo(link, title)
-        dataSource.saveLikeInfo(current.copy(like = false))
-    }
+    fun addToLater(link: String, title: String) =
+        dataSource.saveRecord(ScpRecordModel(link, title, LATER_TYPE, now()))
 
-    fun toggleLater(link: String, title: String): Boolean {
-        val current = dataSource.getRecord(link)
-        if (current?.viewListType == LATER_TYPE) {
-            dataSource.deleteRecord(link, LATER_TYPE)
-            return false
-        }
+    fun removeFromLater(link: String) = dataSource.deleteRecord(link, LATER_TYPE)
 
-        addToLater(link, title)
-        return true
-    }
+    fun removeFromHistory(link: String) = dataSource.deleteRecord(link, HISTORY_TYPE)
 
-    fun addToLater(link: String, title: String) {
-        val current = dataSource.getRecord(link)
-        val target = current ?: ScpRecordModel(link, title, LATER_TYPE)
-        target.viewListType = LATER_TYPE
-        dataSource.saveRecord(target)
-    }
-
+    /** 打开文档：写入历史并刷新时间；原来在待读里的随之移出（同一主键）。 */
     fun recordOpened(link: String, title: String) {
-        val current = dataSource.getRecord(link)
-        val historyRecord = current ?: ScpRecordModel(link, title, HISTORY_TYPE)
-        historyRecord.viewListType = HISTORY_TYPE
-        dataSource.saveRecord(historyRecord)
-        dataSource.deleteRecord(link, LATER_TYPE)
+        val known = title.ifBlank { dataSource.getRecord(link)?.title ?: link }
+        dataSource.saveRecord(ScpRecordModel(link, known, HISTORY_TYPE, now()))
     }
 
-    fun getRecordList(type: Int, order: Int): List<ScpRecordModel> {
-        return dataSource.getRecords(type, order)
-    }
+    fun clearHistory() = dataSource.clearHistory()
 
-    fun deleteRecord(record: ScpRecordModel) {
-        dataSource.deleteRecord(record)
-    }
-
-    fun clearHistory() {
-        dataSource.clearHistory()
-    }
-
-    fun getLikeBoxList(): List<ScpLikeBox> {
-        val boxList = dataSource.getLikeBoxes().toMutableList()
-        if (boxList.isEmpty()) {
-            val defaultBox = ScpLikeBox(0, "默认收藏夹")
-            boxList.add(defaultBox)
-            dataSource.saveLikeBox(defaultBox)
-        }
-        return boxList
+    fun ensureDefaultBox() {
+        if (dataSource.getLikeBoxes().isEmpty()) dataSource.saveLikeBox(ScpLikeBox(DEFAULT_BOX_ID, "默认收藏夹"))
     }
 
     fun createLikeBox(name: String) {
-        dataSource.saveLikeBox(ScpLikeBox(0, name))
-    }
-
-    fun getLikeListByBoxId(boxId: Int): List<ScpLikeModel> {
-        return dataSource.getLikeListByBoxId(boxId)
-    }
-
-    fun getExistingLikeBoxes(): List<ScpLikeBox> {
-        return dataSource.getLikeBoxes()
-    }
-
-    fun deleteLike(info: ScpLikeModel) {
-        dataSource.deleteLikeInfo(info)
-    }
-
-    fun moveLike(info: ScpLikeModel, boxId: Int) {
-        info.boxId = boxId
-        dataSource.saveLikeInfo(info)
-    }
-
-    fun deleteLikeBoxAndClear(boxId: Int) {
-        if (boxId == DEFAULT_BOX_ID) return
-        val likes = dataSource.getLikeListByBoxId(boxId)
-        likes.forEach { like ->
-            like.boxId = UNFILED_BOX_ID
-            like.like = false
-        }
-        dataSource.saveLikeInfos(likes)
-        dataSource.deleteLikeBox(boxId)
-    }
-
-    fun deleteLikeBoxAndMoveToDefault(boxId: Int) {
-        if (boxId == DEFAULT_BOX_ID) return
-        val likes = dataSource.getLikeListByBoxId(boxId)
-        likes.forEach { like -> like.boxId = DEFAULT_BOX_ID }
-        dataSource.saveLikeInfos(likes)
-        dataSource.deleteLikeBox(boxId)
+        if (name.isNotBlank()) dataSource.saveLikeBox(ScpLikeBox(0, name.trim()))
     }
 
     fun renameLikeBox(boxId: Int, name: String) {
-        if (boxId == DEFAULT_BOX_ID) return
-        val trimmedName = name.trim()
-        if (trimmedName.isEmpty()) return
-        val box = dataSource.getLikeBox(boxId)
-        box.name = trimmedName
-        dataSource.saveLikeBox(box)
+        if (name.isBlank()) return
+        dataSource.getLikeBox(boxId)?.let { dataSource.saveLikeBox(it.copy(name = name.trim())) }
     }
 
-    private companion object {
-        const val UNFILED_BOX_ID = 0
+    fun deleteLikeBoxAndClear(boxId: Int) = emptyBox(boxId) { it.copy(boxId = UNFILED_BOX_ID, like = false) }
+
+    fun deleteLikeBoxAndMoveToDefault(boxId: Int) = emptyBox(boxId) { it.copy(boxId = DEFAULT_BOX_ID) }
+
+    private fun emptyBox(boxId: Int, change: (ScpLikeModel) -> ScpLikeModel) {
+        if (boxId == DEFAULT_BOX_ID) return
+        dataSource.saveLikeInfos(dataSource.getLikeListByBoxId(boxId).map(change))
+        dataSource.deleteLikeBox(boxId)
+    }
+
+    companion object {
+        private const val UNFILED_BOX_ID = 0
         const val DEFAULT_BOX_ID = 1
     }
 }

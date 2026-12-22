@@ -1,6 +1,6 @@
 # 数据库表结构说明
 
-应用使用三个 Room 数据库，文件名定义在 `SCPConstants`。三者都启用了 `allowMainThreadQueries()`。
+应用使用三个 Room 数据库，文件名定义在 `SCPConstants`。查询都在 IO 线程执行。
 
 | 数据库类 | 文件名 | 代码版本 | 来源 | 实体 |
 | --- | --- | --- | --- | --- |
@@ -17,7 +17,7 @@
 | 列 | 类型 | 说明 |
 | --- | --- | --- |
 | `_id` | INTEGER PK（NOT NULL） | 主键 |
-| `_index` | INTEGER NOT NULL | 同一 `scp_type` 内的次序，用于上一篇/下一篇（`getNextScp`/`getPreviewScp` 以 `_index±1` 查询） |
+| `_index` | INTEGER NOT NULL | 同一 `scp_type` 内的次序，用于上一篇/下一篇 |
 | `title` | TEXT NOT NULL | 标题，如 `SCP-001 - 等待解密[已锁]` |
 | `link` | TEXT NOT NULL | 站内相对路径，如 `/scp-001`。在线接口与离线库都以它为文档标识 |
 | `scp_type` | INTEGER NOT NULL | 文档类型，取值见下表 |
@@ -25,7 +25,16 @@
 | `created_time` | TEXT | 创建时间（故事类使用，可空） |
 | `sub_scp_type` | TEXT | 子分类。故事（7/8）使用标题首字母或 `0-9`，国际分部（23）形如 `俄国分部-series` |
 
-主要查询（`ScpDao`）：按类型取全表、按 `(type, sub_type)` 取故事、国际分部按 `sub_scp_type LIKE`（固定 `scp_type = 23`）、标题 `LIKE` 搜索、按 link 批量查询、随机（`ORDER BY random()`）、按编号 `title LIKE`。
+查询由 `CatalogSql` 生成，经 `ScpDao` 的原始查询执行。
+
+### `scp_page` 与 `scp_tag`
+
+目录库附带的两张表，不属于 Room 实体，旧目录库可能没有。
+
+- `scp_page(link, rating, object_class, snippet, tags, updated_at)`：评分、项目等级、摘要。主站系列大多没有评分，所以列表只在至少一半条目有数据时提供“按评分”“按时间”排序。
+- `scp_tag`：标签与文章的对应关系，用于标签页。
+
+`created_time` 是 wikidot 的英文写法，如 `13 Dec 2025 16:55`，由 `CatalogEntry.createdAt` 解析。
 
 ### `scp_type` 取值（`SCPConstants.ScpType`）与内置库条目数
 
@@ -68,9 +77,9 @@
 | `link` | TEXT PK NOT NULL | 与 `scps.link` 对应 |
 | `detail` | TEXT | 正文 HTML |
 | `not_found` | INTEGER | 页面是否 404（发布库用 1 表示已记录的 404，0 表示正常） |
-| `tags` | TEXT | Tag 字符串（`getLinksByTag` 用 `LIKE` 匹配） |
+| `tags` | TEXT | Tag 字符串 |
 
-`DetailDao` 可按文章键读出正文、404 标记与 Tag，另提供按 Tag 查文章、Tag 云和正文全文搜索。详情先查规范键，再查历史别名。整库旧别名与分块规范键共存时优先使用规范键。
+`DetailDao` 可按文章键读出正文、404 标记与 Tag，并按 rowid 切片做正文搜索。详情先查规范键，再查历史别名。整库旧别名与分块规范键共存时优先使用规范键。
 
 应用内只提供分块安装。旧版本经手动导入暂存的整库（`scp_detail_v2.staging.db`，支持 v0 和 v2）仍在下次冷启动时安装：先做只读完整性、列与类型检查，再用 Room 验证 schema 和至少一条有效正文，替换后再次验证正式文件，成功后删除旧库 `.bak` 并启用离线优先。Room 禁用破坏性迁移。现有正文库读取失败时改用在线阅读。
 
@@ -146,7 +155,7 @@
 
 ## 4. 数据库之外的本地数据
 
-- **SharedPreferences**：`init`（首次安装、隐私确认、各版本首次启动标记）、`app`（公告、`api_url`、应用模式、Cookie/User-Agent 等）、`level`（积分、昵称、职位、草稿缓存等）、`read_settings`（隐藏已读、目录条数/高度/间距、字号等）。键名定义在 `util/PreferenceUtil.kt`。
+- **SharedPreferences**：各文件的用途见[架构](architecture.md#8-偏好文件)。
 - **SAF 备份**包含 `scp_info.db`、`level.xml`、`app.xml`。SQLite 用 `VACUUM INTO` 生成含已提交 WAL 数据的单文件快照。旧版 SQLite 在同一个读源事务里复制用户表及序列号。
 - **SAF 恢复**先暂存三件，在只读 SQLite 中校验文件完整性、版本和必需表，校验偏好 XML，再用 Room 在副本上跑迁移和读取验证。全部通过才发布待恢复目录。下次冷启动先保留三件的 `.bak`，再替换并读取验证。中途失败或进程中断时按记录还原原文件。前台会显示安装、失败或回滚结果。
 

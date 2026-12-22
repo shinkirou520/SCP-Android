@@ -3,16 +3,9 @@ package info.free.scp.util
 import android.content.Context
 import android.content.SharedPreferences
 import androidx.core.content.edit
-import info.free.scp.PrivateConstants
-import info.free.scp.R
-import info.free.scp.SCPConstants
 import info.free.scp.ScpApplication
-import info.free.scp.data.settings.KEY_DETAIL_TEXT_SIZE
-import info.free.scp.data.settings.KEY_HIDE_FINISHED
-import info.free.scp.data.settings.READ_SETTINGS_FILE
 import info.free.scp.data.settings.USER_SETTINGS_FILE
-import info.free.scp.data.settings.putHanzType
-import info.free.scp.data.settings.readHanzType
+import info.free.scp.data.settings.WebCredentials
 import info.free.scp.data.settings.stableUserCode
 import info.free.scp.service.FeedApiEndpoint
 import okhttp3.HttpUrl
@@ -24,56 +17,10 @@ import okhttp3.HttpUrl
 
 object PreferenceUtil {
 
-    private const val INIT_SP = "init"
-    private const val DOWNLOAD_SP = "download"
     const val APP_SP = "app"
 
     private fun getPrivateSharedPreference(name: String): SharedPreferences? {
         return ScpApplication.context.getSharedPreferences(name, Context.MODE_PRIVATE)
-    }
-
-    /**
-     * -------------------数据初始化----------------------
-     */
-
-    /**
-     * 检测是不是第一次安装app
-     */
-    fun isFirstInstallApp(): Boolean {
-        return getBooleanValue(INIT_SP, "firstInstall", true)
-    }
-
-    fun setFirstInstallApp() {
-        setBooleanValue(INIT_SP, "firstInstall", false)
-    }
-
-    fun hasCheckPrivacy(): Boolean {
-        return getBooleanValue(INIT_SP, "checkPrivacy", false)
-    }
-
-    fun setCheckPrivacy() {
-        setBooleanValue(INIT_SP, "checkPrivacy", true)
-    }
-
-
-    fun setNotice(notice: String) {
-        setStringValue(APP_SP, "notice", notice)
-    }
-
-    fun getNotice(): String {
-        return getStringValue(
-            APP_SP,
-            "notice",
-            "这里是公告（还没加载出来）"
-        )
-    }
-
-    fun getShowNotice(): Boolean {
-        return getBooleanValue(APP_SP, "show_notice", true)
-    }
-
-    fun setShowNotice(show: Boolean) {
-        return setBooleanValue(APP_SP, "show_notice", show)
     }
 
     fun setApiUrl(url: String) {
@@ -81,123 +28,26 @@ object PreferenceUtil {
     }
 
     fun getApiUrl(): HttpUrl {
-        return FeedApiEndpoint.resolve(getStringValue(APP_SP, "api_url"), PrivateConstants.FEED_API_URL)
+        return FeedApiEndpoint.resolve(getStringValue(APP_SP, "api_url"), "")
     }
 
-    fun setShowMeal(show: Boolean) {
-        setBooleanValue(APP_SP, "show_meal", show)
-    }
-
-    fun getShowMeal(): Boolean {
-        return getBooleanValue(APP_SP, "show_meal")
-    }
-
-    // 设置全局在线模式or离线模式
-    fun setAppMode(mode: Int) {
-        setIntValue(APP_SP, "app_mode", mode)
-    }
-
-    fun getAppMode(): Int {
-        return getIntValue(APP_SP, "app_mode")
-    }
-
-    fun setNewMealCount(count: Int) {
-        setIntValue(APP_SP, "new_meal_count", count)
-    }
-
-    fun setOldMealCount(count: Int) {
-        setIntValue(APP_SP, "old_meal_count", count)
-    }
-
-    fun getNewMealCount(): Int {
-        return getIntValue(APP_SP, "new_meal_count")
-    }
-
-    fun getOldMealCount(): Int {
-        return getIntValue(APP_SP, "old_meal_count")
-    }
-
-    // 设置cookie
-    fun setCookie(cookie: String) {
-        setStringValue(APP_SP, "cookie", cookie)
-    }
-
-    fun getCookie(): String {
-        return getStringValue(APP_SP, "cookie", "")
-    }
-
-    // 设置agent
-    fun setAgent(agent: String) {
-        setStringValue(APP_SP, "agent", agent)
-    }
-
-    fun getAgent(): String {
-        return getStringValue(APP_SP, "agent", "")
-    }
-
-    /**
-     * 检测当前版本是不是第一次启动
-     */
-    fun getFirstOpenCurrentVersion(versionCode: String): Boolean {
-        val sp = getPrivateSharedPreference(INIT_SP)
-        return sp?.getBoolean(versionCode, true) ?: true
-    }
-
-    fun setFirstOpenCurrentVersion(versionCode: String) {
-        val sp = getPrivateSharedPreference(INIT_SP)
-        sp?.edit()?.putBoolean(versionCode, false)?.apply()
-    }
-
-    /**
-     * 第一次进正文是否显示过提示
-     */
-    fun getShownDetailNotice(): Boolean {
-        val sp = getPrivateSharedPreference(INIT_SP)
-        return sp?.getBoolean("shownDetailNotice", false) ?: false
-    }
-
-    fun setShownDetailNotice() {
-        val sp = getPrivateSharedPreference(INIT_SP)
-        sp?.edit()?.putBoolean("shownDetailNotice", true)?.apply()
-    }
-
-    fun setShownReadSuggest() {
-        setBooleanValue(INIT_SP, "shownReadSuggest", true)
-    }
-
-    fun getShownReadSuggest(): Boolean {
-        return getBooleanValue(INIT_SP, "shownReadSuggest")
-    }
-
-    fun setShownModeNotice() {
-        setBooleanValue(INIT_SP, "shownModeNotice", true)
-    }
-
-    fun getShownModeNotice(): Boolean {
-        return getBooleanValue(INIT_SP, "shownModeNotice")
-    }
-
-
-    /**
-     * 主题相关
-     */
-    fun getCurrentTheme(): Int {
-        return getIntValue("theme", "currentTheme")
-    }
-
-    fun setCurrentTheme(theme: Int) {
-        setIntValue("theme", "currentTheme", theme)
+    /** 取出并清除旧版存在 app.xml 里的登录凭据，没有时返回 null。 */
+    internal fun takeLegacyCookie(): WebCredentials? {
+        val sp = getPrivateSharedPreference(APP_SP) ?: return null
+        if (!sp.contains("cookie") && !sp.contains("agent")) return null
+        val saved = WebCredentials(sp.getString("cookie", "").orEmpty(), sp.getString("agent", "").orEmpty())
+        sp.edit(commit = true) {
+            remove("cookie")
+            remove("agent")
+        }
+        return saved
     }
 
     /**
      * 积分系统
      */
     fun addPoints(point: Int) {
-        setIntValue("level", "point", getPoint() + point)
-    }
-
-    fun reducePoints(point: Int) {
-        setIntValue("level", "point", getPoint() - point)
+        setIntValue("level", "point", (getPoint() + point).coerceAtLeast(0))
     }
 
     fun getPoint(): Int {
@@ -241,7 +91,15 @@ object PreferenceUtil {
     /** 设置页可选的职业，必须都能被 [jobNameForLevel] 识别（有单测守着）。 */
     val jobChoices = listOf("收容专家", "研究员", "安全人员", "战术反应人员", "外勤特工", "机动特遣队作业员")
 
-    fun getJobNameByLevel(level: Int): String = jobNameForLevel(getJob(), level)
+    /** 积分对应的职级，如“C级研究员”；没选职业时为空串。 */
+    fun rankTitle(job: String, points: Int): String {
+        val level = rankThresholds.count { points >= it }
+        val name = jobNameForLevel(job, level)
+        val grade = when (level) { 3 -> "C级"; 4 -> "B级"; 5 -> "A级"; else -> "" }
+        return if (name.isEmpty()) "" else grade + name.trim()
+    }
+
+    val rankThresholds = listOf(200, 700, 1500, 2500, 4000)
 
     /**
      * 按已保存的职业名取职级名；未知职业或越界的 level 返回空串。
@@ -261,104 +119,14 @@ object PreferenceUtil {
         return ranks.getOrNull(level) ?: ""
     }
 
-    private val jobDesc = arrayOf(R.string.job_desc_1,
-            R.string.job_desc_2,
-            R.string.job_desc_3,
-            R.string.job_desc_4,
-            R.string.job_desc_5,
-            R.string.job_desc_6)
-
-    fun getDescForJob(job: String): Int {
-        return when (job) {
-            "收容专家" -> {
-                jobDesc[0]
-            }
-            "研究员" -> {
-                jobDesc[1]
-            }
-            "安全人员" -> {
-                jobDesc[2]
-            }
-            "战术反应人员" -> {
-                jobDesc[3]
-            }
-            "外勤特工" -> {
-                jobDesc[4]
-            }
-            "机动特遣队作业员" -> {
-                jobDesc[5]
-            }
-            else -> {
-                jobDesc[6]
-            }
-        }
-    }
-
-    fun getHideFinished(): Boolean {
-        return getBooleanValue(READ_SETTINGS_FILE, KEY_HIDE_FINISHED)
-    }
-
-    fun setHideFinished(hide: Boolean) {
-        setBooleanValue(READ_SETTINGS_FILE, KEY_HIDE_FINISHED, hide)
-    }
-
-    fun getDetailTextSize(): String {
-        val textSize = getStringValue(READ_SETTINGS_FILE, KEY_DETAIL_TEXT_SIZE)
-        return if (textSize.isNotEmpty()) textSize else "16px"
-    }
-
-    fun setDetailTextSize(size: String) {
-        setStringValue(READ_SETTINGS_FILE, KEY_DETAIL_TEXT_SIZE, size)
-    }
-
-    fun setHanzType(type: Int) {
-        getPrivateSharedPreference(READ_SETTINGS_FILE)?.edit { putHanzType(type) }
-    }
-
-    /** 0 简体、1 繁体；见 [readHanzType] 对旧字符串存储的兼容。 */
-    fun getHanzType(): Int {
-        return getPrivateSharedPreference(READ_SETTINGS_FILE)?.readHanzType() ?: SCPConstants.SIMPLE
-    }
-
     /** 用户“编号”：首次读取时生成并持久化。 */
     fun getUserCode(): Int {
         return getPrivateSharedPreference(USER_SETTINGS_FILE)?.stableUserCode() ?: 0
     }
 
     /**
-     * 草稿临时储存
-     * 数据库换架构时再加多个草稿列表
-     */
-    fun saveDraftContent(content: String) {
-        setStringValue("level", "draft_content", content)
-    }
-
-    fun getDraftContent(): String {
-        return getStringValue("level", "draft_content")
-    }
-
-    fun saveDraftTitle(title: String) {
-        setStringValue("level", "draft_title", title)
-    }
-
-    fun getDraftTitle(): String {
-        return getStringValue("level", "draft_title")
-    }
-
-
-    /**
      * 工具方法
      */
-    private fun getBooleanValue(spName: String, key: String, defaultValue: Boolean = false): Boolean {
-        return getPrivateSharedPreference(spName)?.getBoolean(key, defaultValue) ?: defaultValue
-    }
-
-    private fun setBooleanValue(spName: String, key: String, value: Boolean) {
-        getPrivateSharedPreference(spName)?.edit {
-            putBoolean(key, value)
-        }
-    }
-
     private fun getIntValue(spName: String, key: String): Int {
         return getPrivateSharedPreference(spName)?.getInt(key, 0) ?: 0
     }
@@ -367,20 +135,6 @@ object PreferenceUtil {
         getPrivateSharedPreference(spName)?.edit {
             putInt(key, value)
         }
-    }
-
-    private fun getLongValue(spName: String, key: String): Long {
-        return getPrivateSharedPreference(spName)?.getLong(key, 0L) ?: 0L
-    }
-
-    private fun setLongValue(spName: String, key: String, value: Long) {
-        getPrivateSharedPreference(spName)?.edit {
-            putLong(key, value)
-        }
-    }
-
-    fun getStringValue(spName: String, key: String): String {
-        return getPrivateSharedPreference(spName)?.getString(key, "") ?: ""
     }
 
     private fun getStringValue(spName: String, key: String, defaultValue: String = ""): String {

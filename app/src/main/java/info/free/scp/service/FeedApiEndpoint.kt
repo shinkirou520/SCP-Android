@@ -9,10 +9,10 @@ internal object FeedApiEndpoint {
     private val defaultUrl = "https://$BRIDGE_HOST/".toHttpUrl()
 
     fun resolve(cachedUrl: String, buildUrl: String): HttpUrl {
-        return normalize(cachedUrl) ?: normalize(buildUrl) ?: defaultUrl
+        return parse(cachedUrl) ?: parse(buildUrl) ?: defaultUrl
     }
 
-    private fun normalize(value: String): HttpUrl? {
+    fun parse(value: String): HttpUrl? {
         val url = value.trim().toHttpUrlOrNull() ?: return null
         val host = url.host.removeSuffix(".")
         if (host == "example.com" || host.endsWith(".example.com")) return null

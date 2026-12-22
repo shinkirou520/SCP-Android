@@ -26,6 +26,5 @@ abstract class DetailDatabase : RoomDatabase() {
         internal fun builder(context: Context, name: String): Builder<DetailDatabase> =
             Room.databaseBuilder(context, DetailDatabase::class.java, name)
                 .openHelperFactory(PreserveDatabaseOnCorruption)
-                .allowMainThreadQueries()
     }
 }

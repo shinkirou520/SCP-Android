@@ -149,7 +149,7 @@ class CrashLogHandler(
         }
 
         fun deviceHeader(): String =
-            "版本: ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) ${BuildConfig.BUILD_TYPE} ${BuildConfig.FLAVOR}\n" +
+            "版本: ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) ${BuildConfig.BUILD_TYPE}\n" +
                 "机型: ${Build.MANUFACTURER} ${Build.MODEL}\n" +
                 "系统: Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})"
 

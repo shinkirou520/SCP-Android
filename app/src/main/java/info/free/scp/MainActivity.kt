@@ -1,230 +1,70 @@
 package info.free.scp
 
-import android.Manifest
-import android.content.pm.PackageManager
-import android.os.Build
+import android.content.Intent
 import android.os.Bundle
-import android.util.Log
-import android.widget.FrameLayout
+import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.viewinterop.AndroidView
-import androidx.core.content.ContextCompat
-import androidx.fragment.app.Fragment
-import info.free.scp.ui.MainTheme
-import info.free.scp.util.ThemeUtil
-import info.free.scp.util.UpdateManager
-import info.free.scp.view.base.BaseActivity
-import info.free.scp.view.base.BaseFragment
-import info.free.scp.view.home.HomeFragment
-import info.free.scp.view.later.LaterFragment
-import info.free.scp.view.user.UserFragment
+import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import info.free.scp.SCPConstants.SCP_SITE_URL
+import info.free.scp.data.settings.AppSettings
+import info.free.scp.ui.ScpApp
+import info.free.scp.ui.reader.WebViewPool
+import info.free.scp.ui.theme.AppTheme
+import info.free.scp.util.PreferenceUtil
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 
-class MainActivity : BaseActivity() {
-    private companion object {
-        const val KEY_SELECTED_TAB = "main.selected.tab"
-        private const val TAG_HOME = "main.fragment.home"
-        private const val TAG_LATER = "main.fragment.later"
-        private const val TAG_USER = "main.fragment.user"
-    }
-
-    private var currentFragment: BaseFragment? = null
-    private lateinit var homeFragment: BaseFragment
-    private lateinit var laterFragment: BaseFragment
-    private lateinit var userFragment: BaseFragment
-    private val fragmentContainerId = R.id.flMainContainer
-    private var selectedTab by mutableStateOf(MainTab.HOME)
-    private var themeVersion by mutableIntStateOf(0)
-
-    private val storagePermissionLauncher = registerForActivityResult(
-        ActivityResultContracts.RequestMultiplePermissions()
-    ) { permissions ->
-        val allGranted = permissions.values.all { it }
-        Log.i("scp", "storage permission granted=$allGranted")
-    }
-
-    private fun requireFilePermission() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            return
-        }
-        val permissions = arrayOf(
-            Manifest.permission.WRITE_EXTERNAL_STORAGE,
-            Manifest.permission.READ_EXTERNAL_STORAGE
-        )
-        val hasAllPermissions = permissions.all {
-            ContextCompat.checkSelfPermission(this, it) == PackageManager.PERMISSION_GRANTED
-        }
-        if (!hasAllPermissions) {
-            storagePermissionLauncher.launch(permissions)
-        }
-    }
+class MainActivity : ComponentActivity() {
+    /** 小组件、浏览器或分享传进来、还没打开的文章链接。 */
+    private val pendingLink = MutableStateFlow<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        installSplashScreen()
         super.onCreate(savedInstanceState)
-        initFragments()
-        selectedTab = savedInstanceState?.getString(KEY_SELECTED_TAB)
-            ?.let(MainTab::fromName)
-            ?: MainTab.HOME
+        enableEdgeToEdge()
+        if (savedInstanceState == null) {
+            pendingLink.value = linkFrom(intent)
+            Startup.scope.launch {
+                Startup.await()
+                PreferenceUtil.addPoints(1) // 每次启动 +1，沿用原版规则
+                ScpApplication.dataUpdates.check()
+            }
+        }
         setContent {
-            themeVersion
-            MainTheme {
-                MainShell(
-                    selectedTab = selectedTab,
-                    onTabSelected = { tab ->
-                        selectedTab = tab
-                    },
-                    onTabCommitted = { tab ->
-                        switchFragment(tab)
-                    },
-                    fragmentContainerId = fragmentContainerId
-                )
+            val settings by AppSettings.state.collectAsStateWithLifecycle()
+            // 日夜切换不重建 Activity，状态栏图标的深浅要跟着改一次
+            val dark = isSystemInDarkTheme()
+            LaunchedEffect(dark) { enableEdgeToEdge() }
+            AppTheme(dark, settings.dynamicColor) {
+                ScpApp(pendingLink) { pendingLink.value = null }
             }
         }
-        UpdateManager.getInstance(this).checkAppData()
-        requireFilePermission()
+        window.decorView.post(WebViewPool::prewarmWhenIdle)
     }
 
-    override fun onSaveInstanceState(outState: Bundle) {
-        super.onSaveInstanceState(outState)
-        outState.putString(KEY_SELECTED_TAB, selectedTab.name)
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        linkFrom(intent)?.let { pendingLink.value = it }
     }
-
-    private fun initFragments() {
-        homeFragment = (supportFragmentManager.findFragmentByTag(TAG_HOME) as? BaseFragment)
-            ?: HomeFragment.newInstance()
-        laterFragment = (supportFragmentManager.findFragmentByTag(TAG_LATER) as? BaseFragment)
-            ?: LaterFragment.newInstance()
-        userFragment = (supportFragmentManager.findFragmentByTag(TAG_USER) as? BaseFragment)
-            ?: UserFragment.newInstance()
-
-        currentFragment = when {
-            homeFragment.isAdded && !homeFragment.isHidden -> homeFragment
-            laterFragment.isAdded && !laterFragment.isHidden -> laterFragment
-            userFragment.isAdded && !userFragment.isHidden -> userFragment
-            else -> null
-        }
-    }
-
-    private fun switchFragment(tab: MainTab) {
-        val targetFragment = when (tab) {
-            MainTab.HOME -> homeFragment
-            MainTab.LATER -> laterFragment
-            MainTab.USER -> userFragment
-        }
-        if (currentFragment === targetFragment && targetFragment.isAdded && !targetFragment.isHidden) {
-            return
-        }
-        val transaction = supportFragmentManager.beginTransaction()
-        if (!targetFragment.isAdded) {
-            transaction.add(
-                fragmentContainerId,
-                targetFragment,
-                when (tab) {
-                    MainTab.HOME -> TAG_HOME
-                    MainTab.LATER -> TAG_LATER
-                    MainTab.USER -> TAG_USER
-                }
-            )
-        }
-        currentFragment?.let { current ->
-            if (current != targetFragment && current.isAdded) {
-                transaction.hide(current as Fragment)
-            }
-        }
-        transaction.show(targetFragment)
-        currentFragment = targetFragment
-        transaction.commitAllowingStateLoss()
-    }
-
-    override fun refreshTheme() {
-        super.refreshTheme()
-        themeVersion++
-        homeFragment.refreshTheme()
-        laterFragment.refreshTheme()
-        userFragment.refreshTheme()
-    }
-}
-
-private enum class MainTab(
-    val iconRes: Int,
-    val titleRes: Int
-) {
-    HOME(R.drawable.ic_home_black_24dp, R.string.tab_home),
-    LATER(R.drawable.baseline_menu_book_black_24dp, R.string.later),
-    USER(R.drawable.baseline_face_black_24dp, R.string.tab_mine);
 
     companion object {
-        fun fromName(value: String): MainTab? = entries.firstOrNull { it.name == value }
-    }
-}
+        const val EXTRA_LINK = "link"
 
-@Composable
-private fun MainShell(
-    selectedTab: MainTab,
-    onTabSelected: (MainTab) -> Unit,
-    onTabCommitted: (MainTab) -> Unit,
-    fragmentContainerId: Int
-) {
-    val context = LocalContext.current
-    LaunchedEffect(selectedTab) {
-        onTabCommitted(selectedTab)
-    }
-    Scaffold(
-        // 系统栏 insets 已由 keepContentInsideSystemBars 作为 padding 处理；Scaffold 默认的 safeDrawing
-        // 会在输入法动画期间读到未消费的状态栏高度，导致内容临时下移、露出白条。
-        contentWindowInsets = WindowInsets(0, 0, 0, 0),
-        bottomBar = {
-            // Material 3 默认配色：容器 surfaceContainer，选中指示 secondaryContainer
-            NavigationBar {
-                MainTab.entries.forEach { tab ->
-                    NavigationBarItem(
-                        selected = selectedTab == tab,
-                        onClick = { onTabSelected(tab) },
-                        icon = {
-                            Icon(
-                                painter = painterResource(tab.iconRes),
-                                contentDescription = stringResource(tab.titleRes)
-                            )
-                        },
-                        label = { Text(stringResource(tab.titleRes)) }
-                    )
-                }
-            }
+        private val sharedLink = Regex("https?://scp-wiki-cn\\.wikidot\\.com/[^\\s#?]+", RegexOption.IGNORE_CASE)
+
+        internal fun linkFrom(intent: Intent?): String? = when (intent?.action) {
+            Intent.ACTION_VIEW -> findLink(intent.dataString)
+            Intent.ACTION_SEND -> findLink(intent.getStringExtra(Intent.EXTRA_TEXT))
+            else -> intent?.getStringExtra(EXTRA_LINK)
         }
-    ) { paddingValues ->
-        AndroidView(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(paddingValues),
-            factory = {
-                FrameLayout(context).apply {
-                    id = fragmentContainerId
-                    layoutParams = FrameLayout.LayoutParams(
-                        FrameLayout.LayoutParams.MATCH_PARENT,
-                        FrameLayout.LayoutParams.MATCH_PARENT
-                    )
-                }
-            }
-        )
+
+        internal fun findLink(text: String?): String? =
+            text?.let { sharedLink.find(it)?.value }?.drop(SCP_SITE_URL.length)?.let { "/" + it.trimStart('/') }
+                ?.takeIf { it.length > 1 }
     }
 }

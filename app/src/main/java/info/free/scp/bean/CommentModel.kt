@@ -1,7 +1,9 @@
 package info.free.scp.bean
 
-data class CommentModel(var comment: String = "",
-                        var title: String = "",
-                        var username: String = "",
-                        var time: String = "",
-                        var reply: List<CommentModel>)
+data class CommentModel(
+    val comment: String,
+    val title: String,
+    val username: String,
+    val time: String,
+    val reply: List<CommentModel>
+)

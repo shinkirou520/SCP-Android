@@ -30,7 +30,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import info.free.scp.R
 import info.free.scp.data.update.DataUpdateState
-import info.free.scp.ui.MainTheme
+import info.free.scp.ui.theme.AppTheme
 import info.free.scp.ui.common.GroupCard
 import info.free.scp.ui.common.GroupLabel
 import info.free.scp.ui.common.RowDivider
@@ -192,7 +192,7 @@ private fun LinkRow(title: String, summary: String, onClick: () -> Unit) {
 @Preview(showBackground = true)
 @Composable
 private fun DownloadScreenPreview() {
-    MainTheme {
+    AppTheme {
         DownloadScreen(
             updateState = DataUpdateState(),
             onCheckUpdate = {},

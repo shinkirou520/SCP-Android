@@ -1,109 +1,50 @@
 package info.free.scp.service
 
-import android.util.Log
-import info.free.scp.SCPConstants.Category.SERIES
-import info.free.scp.SCPConstants.LATEST_CREATED
-import info.free.scp.SCPConstants.LATEST_TRANSLATED
-import info.free.scp.SCPConstants.TOP_RATED_ALL
-import info.free.scp.SCPConstants.TOP_RATED_GOI
-import info.free.scp.SCPConstants.TOP_RATED_SCP
-import info.free.scp.SCPConstants.TOP_RATED_TALES
-import info.free.scp.SCPConstants.TOP_RATED_WANDERS
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import info.free.scp.ScpApplication
-import info.free.scp.bean.*
 import info.free.scp.util.PreferenceUtil
+import okhttp3.Cache
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.OkHttpClient
+import okhttp3.Response
+import kotlinx.coroutines.suspendCancellableCoroutine
+import java.io.File
+import java.io.IOException
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
+object HttpManager {
+    val client: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(40, TimeUnit.SECONDS)
+            .cache(Cache(File(ScpApplication.context.cacheDir, "http"), 64L * 1024 * 1024))
+            .build()
+    }
 
-/**
- * Created by Free on 2018/5/5.
- *
- */
+    private val services by lazy { FeedApiServiceCache(client, PreferenceUtil::getApiUrl) }
 
-class HttpManager {
+    val api: ApiService get() = services.get()
 
-    private val httpClient = OkHttpClient.Builder()
-        .readTimeout(60, TimeUnit.SECONDS)
-        .connectTimeout(60, TimeUnit.SECONDS)
-        .addInterceptor { chain ->
-            val request = chain.request()
-            if (ScpApplication.isDebug) {
-                Log.i("api", request.url.encodedPath)
-            }
-            chain.proceed(request)
+    fun isOnline(): Boolean {
+        val connectivity = ScpApplication.context.getSystemService(ConnectivityManager::class.java) ?: return false
+        return connectivity.getNetworkCapabilities(connectivity.activeNetwork)
+            ?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+    }
+}
+
+/** 协程取消时同时取消请求；失败和取消都会恢复协程，不会一直挂起。 */
+internal suspend fun Call.await(): Response = suspendCancellableCoroutine { continuation ->
+    continuation.invokeOnCancellation { cancel() }
+    enqueue(object : Callback {
+        override fun onFailure(call: Call, e: IOException) {
+            if (!continuation.isCancelled) continuation.resumeWithException(e)
         }
-        .build()
 
-    private val feedServices = FeedApiServiceCache(httpClient, PreferenceUtil::getApiUrl)
-    private val feedApiService: ApiService
-        get() = feedServices.get()
-    private val htmlParserService = HtmlParserService()
-
-
-    suspend fun getLatest(feedType: Int = LATEST_CREATED, pageIndex: Int = 1): ApiBean.ApiListResponse<FeedModel> {
-        return when (feedType) {
-            LATEST_CREATED -> {
-                feedApiService.getLatestCn(pageIndex)
-            }
-            LATEST_TRANSLATED -> {
-                feedApiService.getLatestTranslated(pageIndex)
-            }
-            TOP_RATED_ALL -> {
-                feedApiService.getTopRated(pageIndex)
-            }
-            TOP_RATED_SCP -> {
-                feedApiService.getTopRatedScp(pageIndex)
-            }
-            TOP_RATED_TALES -> {
-                feedApiService.getTopRatedTale(pageIndex)
-            }
-            TOP_RATED_GOI -> {
-                feedApiService.getTopRatedGoi()
-            }
-            TOP_RATED_WANDERS -> {
-                feedApiService.getTopRatedWander(pageIndex)
-            }
-            else -> {
-                feedApiService.getLatestCn(pageIndex)
-            }
-        }
-    }
-
-    suspend fun getLatestIndex(): FeedIndexModel {
-        return feedApiService.getLatestIndex()
-    }
-
-    suspend fun getDetail(link: String = "scp-001"): ApiBean.ApiListResponse<String> {
-        return feedApiService.getDetail(link)
-    }
-
-    suspend fun getTag(link: String = "scp-001"): ApiBean.ApiListResponse<String> {
-        return feedApiService.getTag(link)
-    }
-
-    suspend fun getScpByTag(tag: String): ApiBean.ApiListResponse<ScpItemModel> {
-        return feedApiService.getScpByTag(tag)
-    }
-
-    suspend fun getAllTags(): ApiBean.ApiListResponse<TagModel> {
-        return feedApiService.getAllTags()
-    }
-
-    suspend fun getComment(link: String = "scp-013"): ApiBean.ApiListResponse<CommentModel> {
-        return htmlParserService.getComment(link, PreferenceUtil.getCookie(), PreferenceUtil.getAgent())
-    }
-
-    suspend fun getRandom(typeRange: String): ApiBean.ApiListResponse<ScpItemModel> {
-        return feedApiService.getRandom(typeRange)
-    }
-
-    suspend fun getDirect(scpType: Int = SERIES, numberString: String = "-001")
-            : ApiBean.ApiListResponse<ScpItemModel> {
-        return feedApiService.getDirect(scpType, numberString)
-    }
-
-    companion object {
-        val instance = HttpManager()
-    }
+        override fun onResponse(call: Call, response: Response) =
+            continuation.resume(response) { _, late, _ -> late.close() }
+    })
 }

@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 目录和正文可以重新下载，体积大，不进系统备份；登录凭据也不备份 -->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="database" path="scp_category_v2.db" />
+        <exclude domain="database" path="scp_detail_v2.db" />
+        <exclude domain="sharedpref" path="credentials.xml" />
+        <exclude domain="file" path="." />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="sharedpref" path="credentials.xml" />
+    </device-transfer>
+</data-extraction-rules>

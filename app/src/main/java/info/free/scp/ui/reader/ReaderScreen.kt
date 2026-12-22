@@ -1,0 +1,429 @@
+package info.free.scp.ui.reader
+
+import android.content.Intent
+import android.net.Uri
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalActivity
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.background
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsTopHeight
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.CloudOff
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.VerticalDivider
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import info.free.scp.SCPConstants.SCP_SITE_URL
+import info.free.scp.data.detail.DetailLinkResolver
+import info.free.scp.data.reading.UserLibrary
+import info.free.scp.data.settings.AppSettings
+import info.free.scp.ui.LocalSnackbar
+import info.free.scp.ui.common.MessageState
+import info.free.scp.ui.common.SkeletonRows
+import info.free.scp.ui.nav.LocalNavigator
+import info.free.scp.ui.nav.LocalTwoPane
+import info.free.scp.ui.nav.Route
+import info.free.scp.util.copyText
+import info.free.scp.util.normalizeLink
+import info.free.scp.util.openInBrowser
+import info.free.scp.util.toast
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONTokener
+
+internal val ReaderTopBarHeight = 56.dp
+internal val ReaderBottomBarHeight = 64.dp
+
+internal enum class ReaderSheet { NONE, CONTENTS, STYLE, BOXES }
+
+data class TocItem(val index: Int, val level: Int, val text: String, val current: Boolean)
+
+@Composable
+fun ReaderScreen(link: String, title: String) {
+    val model = viewModel { ReaderViewModel(link, title) }
+    val state by model.state.collectAsStateWithLifecycle()
+    val marks by model.marks.collectAsStateWithLifecycle()
+    val settings by AppSettings.state.collectAsStateWithLifecycle()
+    val navigator = LocalNavigator.current
+    val context = LocalContext.current
+    val activity = LocalActivity.current
+    val snackbar = LocalSnackbar.current
+    val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
+    val twoPane = LocalTwoPane.current
+    val night = isSystemInDarkTheme()
+
+    var sheet by remember { mutableStateOf(ReaderSheet.NONE) }
+    var showComments by rememberSaveable { mutableStateOf(false) }
+    var finding by remember { mutableStateOf(false) }
+    var image by remember { mutableStateOf<String?>(null) }
+    var toc by remember { mutableStateOf<List<TocItem>>(emptyList()) }
+    var capturing by remember { mutableStateOf(false) }
+
+    BoxWithConstraints(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+        val compact = maxWidth < 600.dp
+        val commentsBeside = maxWidth >= 840.dp
+        val insets = WindowInsets.safeDrawing.asPaddingValues()
+        val topInset = insets.calculateTopPadding() + ReaderTopBarHeight
+        val bottomInset = insets.calculateBottomPadding() + if (compact) ReaderBottomBarHeight else 0.dp
+        val isWeb = state.content == ReaderContent.Web
+
+        val look = readerLook(MaterialTheme.colorScheme, settings.reader, night, topInset.value, bottomInset.value)
+        val currentLook by rememberUpdatedState(look)
+
+        val web = remember { WebViewPool.obtain(context) }
+        val scroll = remember { ReaderScrollState() }
+        var pageReady by remember { mutableStateOf(false) }
+        var webCanGoBack by remember { mutableStateOf(false) }
+
+        // 排版、繁简、内容变化才重新加载；颜色和字号走下面的 look 直接推给页面
+        LaunchedEffect(state.content, state.traditional) {
+            when (val content = state.content) {
+                is ReaderContent.Article -> {
+                    pageReady = false
+                    val composed = currentLook
+                    val frame = state.frame
+                    val html = withContext(Dispatchers.Default) {
+                        ReaderHtml.compose(content.html, frame, composed, state.traditional, model.position)
+                    }
+                    web.showArticle(html, link)
+                }
+                ReaderContent.Web -> {
+                    pageReady = false
+                    web.showSite(DetailLinkResolver.toFullUrl(link))
+                }
+                else -> pageReady = false
+            }
+        }
+        LaunchedEffect(look, pageReady) {
+            if (pageReady && !web.webMode) web.evaluateJavascript(look.script(), null)
+        }
+
+        val openUrl: (Uri) -> Unit = { uri -> openReaderLink(uri, state, navigator, context) { image = it } }
+        val currentOpenUrl by rememberUpdatedState(openUrl)
+        val barsPolicy = remember(density) {
+            with(density) { ReadingBarsPolicy(24.dp.roundToPx(), 48.dp.roundToPx(), 32.dp.roundToPx()) }
+        }
+        DisposableEffect(web) {
+            web.onScroll = { y, range ->
+                barsPolicy.onScrolled(y - scroll.y, y, range, scroll.dragging)?.let { scroll.barsVisible = it }
+                scroll.update(y, range)
+            }
+            web.onLink = { currentOpenUrl(it) }
+            web.onWebPage = { _, loading ->
+                pageReady = !loading
+                webCanGoBack = web.canGoBack()
+            }
+            web.onRendererGone = { activity?.recreate() }
+            web.onMessage = { message ->
+                when (message.optString("t")) {
+                    "ready" -> {
+                        pageReady = true
+                        barsPolicy.reset()
+                        scroll.barsVisible = true
+                    }
+                    "position" -> model.savePosition(
+                        message.optDouble("fraction", 0.0).toFloat(), message.optString("anchor").replace("|", ""))
+                    "image" -> image = message.optString("src")
+                    "tap" -> scroll.barsVisible = !scroll.barsVisible
+                }
+            }
+            onDispose { }
+        }
+
+        val actions = ReaderActions(
+            onContents = {
+                web.evaluateJavascript("Reader.toc()") { result ->
+                    toc = parseToc(result)
+                    sheet = ReaderSheet.CONTENTS
+                }
+            },
+            onLike = {
+                if (marks.liked) UserLibrary.unlike(link, state.title)
+                else {
+                    UserLibrary.like(link, state.title)
+                    scope.launch {
+                        val chosen = snackbar.showSnackbar("已加入默认收藏夹", "换收藏夹", duration = SnackbarDuration.Short)
+                        if (chosen == SnackbarResult.ActionPerformed) sheet = ReaderSheet.BOXES
+                    }
+                }
+            },
+            onChooseBox = { sheet = ReaderSheet.BOXES },
+            onRead = {
+                val read = !marks.read
+                UserLibrary.setRead(link, state.title, read)
+                scope.launch {
+                    val undone = snackbar.showSnackbar(if (read) "已标为已读" else "已标为未读", "撤销", duration = SnackbarDuration.Short)
+                    if (undone == SnackbarResult.ActionPerformed) UserLibrary.setRead(link, state.title, !read)
+                }
+            },
+            onLater = { UserLibrary.setLater(link, state.title, !marks.later) },
+            onComments = { showComments = !showComments },
+            onStyle = { sheet = ReaderSheet.STYLE },
+            onFind = {
+                web.evaluateJavascript("window.Reader&&Reader.expandAll()", null)
+                finding = true
+            },
+            onExpandAll = { web.evaluateJavascript("window.Reader&&Reader.expandAll()", null) },
+            onTraditional = { model.setTraditional(!state.traditional) },
+            onWebMode = model::toggleWeb,
+            onReload = { if (isWeb) web.reload() else model.load(forceOnline = true) },
+            onBrowser = { context.openInBrowser(DetailLinkResolver.toFullUrl(link)) },
+            onCopyLink = { context.copyText(DetailLinkResolver.toFullUrl(link)) },
+            onShareLink = {
+                val send = Intent(Intent.ACTION_SEND).setType("text/plain")
+                    .putExtra(Intent.EXTRA_TEXT, "${state.title}\n${DetailLinkResolver.toFullUrl(link)}")
+                context.startActivity(Intent.createChooser(send, null))
+            },
+            onShareImage = {
+                val host = activity
+                if (host != null && !capturing) scope.launch {
+                    capturing = true
+                    val result = ReaderCapture.shareLongImage(host, web, state.title)
+                    capturing = false
+                    result?.let { context.toast(it) }
+                }
+            }
+        )
+
+        Row(Modifier.fillMaxSize()) {
+            Box(Modifier.weight(1f).fillMaxHeight()) {
+                val contentAlpha by animateFloatAsState(if (pageReady || isWeb) 1f else 0f, label = "article")
+                AndroidView(
+                    factory = { web },
+                    onRelease = WebViewPool::release,
+                    modifier = Modifier.fillMaxSize()
+                        // 原站页面自己没有留白，网页模式下要让开上下栏
+                        .padding(
+                            top = if (isWeb) topInset else 0.dp,
+                            bottom = if (isWeb) bottomInset else 0.dp
+                        )
+                        .alpha(contentAlpha)
+                )
+                when (val content = state.content) {
+                    is ReaderContent.Unavailable -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        MessageState(
+                            content.title, message = content.message, icon = Icons.Outlined.CloudOff,
+                            action = "重试", onAction = { model.load() }
+                        )
+                    }
+                    else -> if (!pageReady && !isWeb) SkeletonRows(6, Modifier.padding(top = topInset + 16.dp))
+                }
+                if (!capturing) {
+                    FastScroller(
+                        scroll,
+                        onScrollTo = { web.scrollTo(0, it) },
+                        modifier = Modifier.align(Alignment.CenterEnd)
+                            .padding(top = topInset, bottom = bottomInset + 8.dp)
+                    )
+                    // 栏收起时，正文从状态栏下面滚过，垫一层底色保证时间、电量看得清
+                    Box(
+                        Modifier.fillMaxWidth().windowInsetsTopHeight(WindowInsets.statusBars)
+                            .background(MaterialTheme.colorScheme.background.copy(alpha = 0.92f))
+                    )
+                    val barsVisible = scroll.barsVisible || isWeb || finding || state.content !is ReaderContent.Article
+                    androidx.compose.animation.AnimatedVisibility(
+                        barsVisible, Modifier.align(Alignment.TopCenter),
+                        enter = slideInVertically { -it } + fadeIn(), exit = slideOutVertically { -it } + fadeOut()
+                    ) {
+                        if (finding) FindBar(web) { finding = false }
+                        else ReaderTopBar(state, marks, actions, scroll, compact, twoPane, navigator)
+                    }
+                    if (compact) {
+                        androidx.compose.animation.AnimatedVisibility(
+                            barsVisible && !finding, Modifier.align(Alignment.BottomCenter),
+                            enter = slideInVertically { it } + fadeIn(), exit = slideOutVertically { it } + fadeOut()
+                        ) { ReaderBottomBar(marks, actions, articleShown = state.content is ReaderContent.Article) }
+                    }
+                }
+            }
+            AnimatedVisibility(
+                showComments && commentsBeside,
+                enter = expandHorizontally() + fadeIn(), exit = shrinkHorizontally() + fadeOut()
+            ) {
+                Row(Modifier.width(360.dp).fillMaxHeight()) {
+                    VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    CommentPane(model, onClose = { showComments = false }, onLogin = { navigator.push(Route.WebLogin) })
+                }
+            }
+        }
+
+        if (showComments && !commentsBeside) {
+            CommentSheet(model, onDismiss = { showComments = false }, onLogin = {
+                showComments = false
+                navigator.push(Route.WebLogin)
+            })
+        }
+        when (sheet) {
+            ReaderSheet.CONTENTS -> ContentsSheet(
+                toc, scroll,
+                onGo = { web.evaluateJavascript("Reader.go($it)", null) },
+                onTop = { web.evaluateJavascript("Reader.top()", null) },
+                onDismiss = { sheet = ReaderSheet.NONE }
+            )
+            ReaderSheet.STYLE -> StyleSheet(settings, showWidth = !compact, onDismiss = { sheet = ReaderSheet.NONE })
+            ReaderSheet.BOXES -> BoxSheet(marks.boxId, onDismiss = { sheet = ReaderSheet.NONE }) { box ->
+                UserLibrary.like(link, state.title, box)
+            }
+            ReaderSheet.NONE -> Unit
+        }
+        image?.let { ImageViewer(it) { image = null } }
+
+        BackHandler(enabled = isWeb && webCanGoBack) { web.goBack() }
+        BackHandler(enabled = finding) {
+            web.clearMatches()
+            finding = false
+        }
+    }
+}
+
+private fun openReaderLink(
+    uri: Uri,
+    state: ReaderUiState,
+    navigator: info.free.scp.ui.nav.Navigator,
+    context: android.content.Context,
+    showImage: (String) -> Unit
+) {
+    when (val target = readerLinkTarget(uri.toString())) {
+        ReaderLink.Previous -> state.previous?.let { navigator.replaceReader(it.link, it.title) }
+        ReaderLink.Next -> state.next?.let { navigator.replaceReader(it.link, it.title) }
+        is ReaderLink.Tag -> navigator.push(Route.TagDocs(Uri.decode(target.name)))
+        is ReaderLink.Document -> navigator.openLinked(target.link)
+        is ReaderLink.Image -> showImage(target.url)
+        is ReaderLink.External -> context.openInBrowser(target.url)
+        ReaderLink.Ignored -> Unit
+    }
+}
+
+internal sealed interface ReaderLink {
+    data object Previous : ReaderLink
+    data object Next : ReaderLink
+    data class Tag(val name: String) : ReaderLink
+    data class Document(val link: String) : ReaderLink
+    data class Image(val url: String) : ReaderLink
+    data class External(val url: String) : ReaderLink
+    data object Ignored : ReaderLink
+}
+
+private val imageFile = Regex("\\.(png|jpe?g|gif|webp|svg)$", RegexOption.IGNORE_CASE)
+
+/** 站内文章在应用里打开；论坛、文件、系统页和外站交给浏览器。 */
+internal fun readerLinkTarget(url: String): ReaderLink {
+    val own = "${ReaderHtml.SCHEME}://"
+    if (url.startsWith(own)) {
+        val target = url.removePrefix(own)
+        return when {
+            target.startsWith("tag/") -> ReaderLink.Tag(target.removePrefix("tag/"))
+            target.startsWith("previous") -> ReaderLink.Previous
+            target.startsWith("next") -> ReaderLink.Next
+            else -> ReaderLink.Ignored
+        }
+    }
+    if (!url.startsWith("http://", true) && !url.startsWith("https://", true)) return ReaderLink.Ignored
+    val clean = url.substringBefore('#').substringBefore('?')
+    if (imageFile.containsMatchIn(clean)) return ReaderLink.Image(url.replaceFirst("http://", "https://", ignoreCase = true))
+    val host = clean.substringAfter("://").substringBefore('/').lowercase()
+    if (host != SCP_SITE_URL.substringAfter("://")) return ReaderLink.External(url)
+    val path = normalizeLink(clean)
+    return when {
+        path.isEmpty() -> ReaderLink.External(url)
+        path.startsWith("/forum") || path.startsWith("/local--") || path.startsWith("/system:") ||
+            path.startsWith("/feed/") || path.startsWith("/user:") -> ReaderLink.External(url)
+        else -> ReaderLink.Document(path)
+    }
+}
+
+private fun parseToc(result: String?): List<TocItem> = try {
+    val array = JSONArray(JSONTokener(result).nextValue() as String)
+    List(array.length()) {
+        val item = array.getJSONObject(it)
+        TocItem(item.getInt("i"), item.getInt("level"), item.getString("text"), item.getBoolean("current"))
+    }
+} catch (_: Exception) {
+    emptyList()
+}
+
+/** 滚动状态。进度只在绘制阶段读取，滚动时不触发重组。 */
+class ReaderScrollState {
+    var y = 0
+        private set
+    var range by mutableIntStateOf(0)
+        private set
+    var progress by mutableFloatStateOf(0f)
+        private set
+    var barsVisible by mutableStateOf(true)
+    var dragging by mutableStateOf(false)
+
+    /** 每次滚动 +1，供快速滚动条决定显示多久。 */
+    var ticks by mutableIntStateOf(0)
+        private set
+
+    fun update(y: Int, range: Int) {
+        this.y = y
+        this.range = range
+        progress = ReadingScroll.progress(y, range)
+        ticks++
+    }
+}
+
+internal class ReaderActions(
+    val onContents: () -> Unit,
+    val onLike: () -> Unit,
+    val onChooseBox: () -> Unit,
+    val onRead: () -> Unit,
+    val onLater: () -> Unit,
+    val onComments: () -> Unit,
+    val onStyle: () -> Unit,
+    val onFind: () -> Unit,
+    val onExpandAll: () -> Unit,
+    val onTraditional: () -> Unit,
+    val onWebMode: () -> Unit,
+    val onReload: () -> Unit,
+    val onBrowser: () -> Unit,
+    val onCopyLink: () -> Unit,
+    val onShareLink: () -> Unit,
+    val onShareImage: () -> Unit
+)
