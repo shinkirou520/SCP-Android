@@ -37,6 +37,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
@@ -97,7 +100,9 @@ fun ScpInputDialog(
     onConfirm: (String) -> Unit,
     onDismiss: () -> Unit,
     allowBlank: Boolean = true,
-    blankHint: String = "请输入内容"
+    blankHint: String = "请输入内容",
+    /** 密钥一类的内容：显示成圆点，输入法不联想、不记忆。 */
+    secret: Boolean = false
 ) {
     var value by remember { mutableStateOf(initialValue) }
     val blank = !allowBlank && value.isBlank()
@@ -113,7 +118,11 @@ fun ScpInputDialog(
                 singleLine = true,
                 isError = blank,
                 supportingText = if (blank) ({ Text(text = blankHint) }) else null,
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done)
+                visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None,
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = if (secret) KeyboardType.Password else KeyboardType.Text,
+                    autoCorrectEnabled = if (secret) false else null, imeAction = ImeAction.Done
+                )
             )
         },
         confirmButton = {

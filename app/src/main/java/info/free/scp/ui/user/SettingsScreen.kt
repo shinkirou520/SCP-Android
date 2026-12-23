@@ -13,6 +13,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import info.free.scp.data.ai.AiSettings
 import info.free.scp.data.settings.AppSettings
 import info.free.scp.ui.common.GroupCard
 import info.free.scp.ui.common.GroupLabel
@@ -29,6 +30,7 @@ import info.free.scp.ui.reader.logOutWeb
 @Composable
 fun SettingsScreen() {
     val settings by AppSettings.state.collectAsStateWithLifecycle()
+    val ai by AiSettings.state.collectAsStateWithLifecycle()
     val navigator = LocalNavigator.current
     val context = LocalContext.current
     var loggedIn by remember { mutableStateOf(false) }
@@ -51,6 +53,12 @@ fun SettingsScreen() {
                 GroupCard {
                     SwitchRow("隐藏已读文档", "目录列表里不再显示已读过的文档", settings.hideRead) {
                         AppSettings.update { copy(hideRead = it) }
+                    }
+                }
+                GroupLabel("AI")
+                GroupCard {
+                    EntryRow(null, "AI 功能", if (ai.ready) "${ai.provider.label} · ${ai.current.model}" else "智能搜索和文章解读，需要自己的 API 密钥") {
+                        navigator.push(Route.AiSettings)
                     }
                 }
                 GroupLabel("联网")

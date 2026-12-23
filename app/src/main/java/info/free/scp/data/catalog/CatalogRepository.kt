@@ -18,7 +18,7 @@ import kotlinx.coroutines.withContext
 
 /** 目录、标签和正文检索的唯一入口。所有方法都在 IO 线程执行，并等待启动阶段的目录安装完成。 */
 object CatalogRepository {
-    private class Session(val dao: ScpDao, hasPages: Boolean, val hasTags: Boolean) {
+    private class Session(val dao: ScpDao, val hasPages: Boolean, val hasTags: Boolean) {
         val sql = CatalogSql(hasPages)
         fun entries(query: SqlQuery) = dao.entries(query.toSqlite())
         fun counts(query: SqlQuery) = dao.counts(query.toSqlite())
@@ -90,6 +90,14 @@ object CatalogRepository {
 
     suspend fun tagsOf(link: String): List<String> =
         query(emptyList()) { if (hasTags) counts(sql.tagsOf(link)).map { it.name } else emptyList() }
+
+    /** 智能搜索用：符合条件的链接和评分。旧目录库没有标签和页面表时为空。 */
+    suspend fun ratingsByTag(tag: String): Map<String, Int> = ratings { sql.ratingsByTag(tag) }
+    suspend fun ratingsByTitle(word: String): Map<String, Int> = ratings { sql.ratingsByTitle(word) }
+    suspend fun ratingsBySnippet(word: String): Map<String, Int> = ratings { sql.ratingsBySnippet(word) }
+
+    private suspend fun ratings(build: Session.() -> SqlQuery): Map<String, Int> =
+        query(emptyMap()) { if (hasTags && hasPages) counts(build()).associate { it.name to it.count } else emptyMap() }
 
     suspend fun hasDetailSearch(): Boolean {
         Startup.await()

@@ -35,6 +35,9 @@ data class UiSettings(
     val reader: ReaderStyle = ReaderStyle()
 )
 
+/** 登录凭据和 AI 密钥单独存放，不进入应用内备份，也被系统备份规则排除。 */
+internal const val CREDENTIALS_FILE = "credentials"
+
 data class WebCredentials(val cookie: String, val userAgent: String)
 
 /** 界面与阅读设置。[state] 是唯一数据源，改动立即生效并写回偏好。 */
@@ -45,7 +48,6 @@ object AppSettings {
     private const val KEY_SERIF = "detail_serif"
     private const val KEY_MAX_WIDTH = "detail_max_width"
     private const val KEY_AUTHOR_THEME = "detail_author_theme"
-    private const val CREDENTIALS_FILE = "credentials"
 
     val FONT_SIZES = 12..28
     val LINE_HEIGHTS = 1.4f..2.4f
@@ -55,7 +57,6 @@ object AppSettings {
         ScpApplication.context.getSharedPreferences(READ_SETTINGS_FILE, Context.MODE_PRIVATE)
     }
 
-    /** 登录凭据单独存放，不进入应用内备份，也被系统备份规则排除。 */
     private val credentials: SharedPreferences by lazy {
         ScpApplication.context.getSharedPreferences(CREDENTIALS_FILE, Context.MODE_PRIVATE)
     }

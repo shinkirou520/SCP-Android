@@ -78,6 +78,7 @@ import info.free.scp.ui.reader.WebLoginScreen
 import info.free.scp.ui.tag.TagDocsScreen
 import info.free.scp.ui.tag.TagsScreen
 import info.free.scp.ui.user.AboutScreen
+import info.free.scp.ui.user.AiSettingsScreen
 import info.free.scp.ui.user.DataScreen
 import info.free.scp.ui.user.DiscoverScreen
 import info.free.scp.ui.user.DraftEditScreen
@@ -277,13 +278,14 @@ private fun Destination(route: Route) {
         Route.Random -> RandomScreen()
         is Route.LikeBox -> LikeBoxScreen(route.boxId, route.name)
         Route.Settings -> SettingsScreen()
+        Route.AiSettings -> AiSettingsScreen()
         Route.Data -> DataScreen()
         Route.About -> AboutScreen()
         Route.Discover -> DiscoverScreen()
         Route.Drafts -> DraftsScreen()
         is Route.DraftEdit -> DraftEditScreen(route.id)
         Route.WebLogin -> WebLoginScreen()
-        is Route.Reader -> ReaderScreen(route.link, route.title)
+        is Route.Reader -> ReaderScreen(route.link, route.title, route.quote)
     }
 }
 

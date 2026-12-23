@@ -169,7 +169,7 @@ internal fun ThemeSelector(current: ThemeMode, onSelect: (ThemeMode) -> Unit) =
     ChoiceRow(ThemeMode.entries.map { it to it.label }, current, onSelect)
 
 @Composable
-private fun <T> ChoiceRow(choices: List<Pair<T, String>>, current: T, onSelect: (T) -> Unit) {
+internal fun <T> ChoiceRow(choices: List<Pair<T, String>>, current: T, onSelect: (T) -> Unit) {
     SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
         choices.forEachIndexed { index, (value, label) ->
             SegmentedButton(

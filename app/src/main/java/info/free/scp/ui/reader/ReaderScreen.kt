@@ -14,6 +14,7 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
@@ -73,6 +74,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
+import org.json.JSONObject
 import org.json.JSONTokener
 
 internal val ReaderTopBarHeight = 56.dp
@@ -83,7 +85,7 @@ internal enum class ReaderSheet { NONE, CONTENTS, STYLE, BOXES }
 data class TocItem(val index: Int, val level: Int, val text: String, val current: Boolean)
 
 @Composable
-fun ReaderScreen(link: String, title: String) {
+fun ReaderScreen(link: String, title: String, quote: String = "") {
     val model = viewModel { ReaderViewModel(link, title) }
     val state by model.state.collectAsStateWithLifecycle()
     val marks by model.marks.collectAsStateWithLifecycle()
@@ -98,7 +100,11 @@ fun ReaderScreen(link: String, title: String) {
     val night = isSystemInDarkTheme()
 
     var sheet by remember { mutableStateOf(ReaderSheet.NONE) }
-    var showComments by rememberSaveable { mutableStateOf(false) }
+    var side by rememberSaveable { mutableStateOf(SidePanel.NONE) }
+    val analysis = viewModel(key = "analysis") { AnalysisViewModel() }
+    val analysisList = rememberLazyListState()
+    var draft by rememberSaveable { mutableStateOf("") }
+    var pendingQuote by rememberSaveable { mutableStateOf(quote) }
     var finding by remember { mutableStateOf(false) }
     var image by remember { mutableStateOf<String?>(null) }
     var toc by remember { mutableStateOf<List<TocItem>>(emptyList()) }
@@ -106,7 +112,7 @@ fun ReaderScreen(link: String, title: String) {
 
     BoxWithConstraints(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         val compact = maxWidth < 600.dp
-        val commentsBeside = maxWidth >= 840.dp
+        val besides = maxWidth >= 840.dp
         val insets = WindowInsets.safeDrawing.asPaddingValues()
         val topInset = insets.calculateTopPadding() + ReaderTopBarHeight
         val bottomInset = insets.calculateBottomPadding() + if (compact) ReaderBottomBarHeight else 0.dp
@@ -151,7 +157,18 @@ fun ReaderScreen(link: String, title: String) {
         val barsPolicy = remember(density) {
             with(density) { ReadingBarsPolicy(24.dp.roundToPx(), 48.dp.roundToPx(), 32.dp.roundToPx()) }
         }
+        // 正文转成繁体显示时，引文也要转过去才找得到
+        val showQuote: (String, () -> Unit) -> Unit = { text, onFound ->
+            val shown = if (model.state.value.traditional) ReaderHtml.toTraditional(text) else text
+            web.evaluateJavascript("Reader.quote(${JSONObject.quote(shown)})") { found ->
+                if (found == "true") onFound() else context.toast("页面上没有找到这句话，可能在作者嵌入的框架里")
+            }
+        }
         DisposableEffect(web) {
+            web.onAsk = { selected ->
+                draft = "“${selected.take(300)}”是什么意思？"
+                side = SidePanel.ANALYSIS
+            }
             web.onScroll = { y, range ->
                 barsPolicy.onScrolled(y - scroll.y, y, range, scroll.dragging)?.let { scroll.barsVisible = it }
                 scroll.update(y, range)
@@ -169,6 +186,8 @@ fun ReaderScreen(link: String, title: String) {
                         model.onShown()
                         barsPolicy.reset()
                         scroll.barsVisible = true
+                        if (pendingQuote.isNotEmpty()) showQuote(pendingQuote) { }
+                        pendingQuote = ""
                     }
                     "position" -> model.savePosition(
                         message.optDouble("fraction", 0.0).toFloat(), message.optString("anchor").replace("|", ""))
@@ -217,7 +236,8 @@ fun ReaderScreen(link: String, title: String) {
                 }
             },
             onLater = { UserLibrary.setLater(link, state.title, !marks.later) },
-            onComments = { showComments = !showComments },
+            onComments = { side = if (side == SidePanel.COMMENTS) SidePanel.NONE else SidePanel.COMMENTS },
+            onAnalysis = { side = if (side == SidePanel.ANALYSIS) SidePanel.NONE else SidePanel.ANALYSIS },
             onStyle = { sheet = ReaderSheet.STYLE },
             onFind = {
                 web.evaluateJavascript("window.Reader&&Reader.expandAll()", null)
@@ -242,6 +262,27 @@ fun ReaderScreen(link: String, title: String) {
                     capturing = false
                     result?.let { context.toast(it) }
                 }
+            }
+        )
+
+        val article = (state.content as? ReaderContent.Article)?.let { content ->
+            remember(link, state.title, content.html) { AnalysisArticle(link, state.title, content.html) }
+        }
+        val analysisActions = AnalysisActions(
+            analysisList, draft, { draft = it },
+            onCitation = { citation ->
+                if (!besides) side = SidePanel.NONE
+                if (!citation.main) navigator.openLinked(citation.link, citation.title, citation.quote)
+                else showQuote(citation.quote) {
+                    if (!besides) scope.launch {
+                        val chosen = snackbar.showSnackbar("已跳到引文所在的位置", "回到解读", duration = SnackbarDuration.Long)
+                        if (chosen == SnackbarResult.ActionPerformed) side = SidePanel.ANALYSIS
+                    }
+                }
+            },
+            onSettings = {
+                if (!besides) side = SidePanel.NONE
+                navigator.push(Route.AiSettings)
             }
         )
 
@@ -298,21 +339,26 @@ fun ReaderScreen(link: String, title: String) {
                 }
             }
             AnimatedVisibility(
-                showComments && commentsBeside,
+                besides && side != SidePanel.NONE,
                 enter = expandHorizontally() + fadeIn(), exit = shrinkHorizontally() + fadeOut()
             ) {
-                Row(Modifier.width(360.dp).fillMaxHeight()) {
+                // 收起的动画里仍然显示刚才那一个
+                val shown = remember { mutableStateOf(side) }.apply { if (side != SidePanel.NONE) value = side }.value
+                Row(Modifier.width(if (shown == SidePanel.ANALYSIS) 400.dp else 360.dp).fillMaxHeight()) {
                     VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    CommentPane(model, onClose = { showComments = false }, onLogin = { navigator.push(Route.WebLogin) })
+                    if (shown == SidePanel.COMMENTS) CommentPane(model, onClose = { side = SidePanel.NONE }, onLogin = { navigator.push(Route.WebLogin) })
+                    else article?.let { AnalysisPane(analysis, it, analysisActions, onClose = { side = SidePanel.NONE }) }
                 }
             }
         }
 
-        if (showComments && !commentsBeside) {
-            CommentSheet(model, onDismiss = { showComments = false }, onLogin = {
-                showComments = false
+        if (!besides) when (side) {
+            SidePanel.COMMENTS -> CommentSheet(model, onDismiss = { side = SidePanel.NONE }, onLogin = {
+                side = SidePanel.NONE
                 navigator.push(Route.WebLogin)
             })
+            SidePanel.ANALYSIS -> article?.let { AnalysisSheet(analysis, it, analysisActions, onDismiss = { side = SidePanel.NONE }) }
+            SidePanel.NONE -> Unit
         }
         when (sheet) {
             ReaderSheet.CONTENTS -> ContentsSheet(
@@ -405,6 +451,9 @@ private fun parseToc(result: String?): List<TocItem> = try {
     emptyList()
 }
 
+/** 评论和 AI 解读共用一个位置：手机上是底部面板，平板上是右侧一栏。 */
+private enum class SidePanel { NONE, COMMENTS, ANALYSIS }
+
 /** 滚动状态。进度只在绘制阶段读取，滚动时不触发重组。 */
 class ReaderScrollState {
     var y = 0
@@ -435,6 +484,7 @@ internal class ReaderActions(
     val onRead: () -> Unit,
     val onLater: () -> Unit,
     val onComments: () -> Unit,
+    val onAnalysis: () -> Unit,
     val onStyle: () -> Unit,
     val onFind: () -> Unit,
     val onExpandAll: () -> Unit,

@@ -74,6 +74,17 @@ class CatalogSqlTest {
     }
 
     @Test
+    fun smartSearchConditionsReturnLinksThatExist() {
+        val links = { query: SqlQuery -> rows(query) { getString("name") to getInt("count") }.toMap() }
+        val tagged = links(sql.ratingsByTag("逆模因"))
+        assertTrue("/scp-055" in tagged)
+        assertTrue("/scp-173" in links(sql.ratingsByTitle("雕像")))
+        assertTrue(links(sql.ratingsBySnippet("收容")).size > 1000)
+        assertTrue(links(sql.ratingsBySnippet("%")).size < 5000)
+        assertEquals(tagged.size, tagged.keys.count { rows(sql.byLink(it)) { getString("link") }.isNotEmpty() })
+    }
+
+    @Test
     fun worksWithoutPageTable() {
         val entry = entries(CatalogSql(hasPages = false).byLink("/scp-173")).single()
         assertNull(entry.rating)
