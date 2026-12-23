@@ -19,8 +19,8 @@ class AnalysisFormatTest {
         <div class="licensebox"><p>著作信息</p></div></div>"""
 
     private val docs = listOf(
-        SourceDoc('A', "/scp-173", "SCP-173 - 雕像", SourceText.paragraphs(html)),
-        SourceDoc('B', "/scp-096", "SCP-096 - 羞涩的人", listOf("SCP-096是一个人形生物。", "任何看到其脸的人都会被追杀。"))
+        SourceDoc("A", "/scp-173", "SCP-173 - 雕像", SourceText.paragraphs(html)),
+        SourceDoc("B", "/scp-096", "SCP-096 - 羞涩的人", listOf("SCP-096是一个人形生物。", "任何看到其脸的人都会被追杀。"))
     )
 
     @Test fun readsParagraphs() {
@@ -102,5 +102,12 @@ class AnalysisFormatTest {
     @Test fun checkerSeesTheParagraphNotTheModelsQuote() {
         val claim = parse("- 需要三个人。[[A2|不得少于三人]]").single().claims.single()
         assertTrue("当必须进入SCP-173的收容间时" in AnalysisFormat.checkMaterial(listOf(claim)))
+    }
+
+    @Test fun lettersDoNotRunOut() {
+        assertEquals(listOf("A", "Z", "AA", "AB", "BA", "ZZ", "AAA"), listOf(0, 25, 26, 27, 52, 701, 702).map(AnalysisFormat::letter))
+        val doc = SourceDoc("AB", "/x", "很后面的一篇", listOf("钥匙埋在院子里的树下。"))
+        val claim = AnalysisFormat.parse("- 钥匙在树下。[[AB1|钥匙埋在院子里的树下]]", docs + doc).single().claims.single()
+        assertEquals("/x", claim.citations.single().link)
     }
 }

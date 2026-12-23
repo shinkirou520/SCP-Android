@@ -9,12 +9,14 @@ import org.jsoup.nodes.TextNode
 
 /** 交给模型的一篇资料。段落编号由 [letter] 加序号组成，如 `A12`。 */
 data class SourceDoc(
-    val letter: Char,
+    val letter: String,
     val link: String,
     val title: String,
     val paragraphs: List<String>,
     /** 篇幅太长，只取了开头。 */
-    val shortened: Boolean = false
+    val shortened: Boolean = false,
+    /** 正在读的文章的后续分页。 */
+    val page: Boolean = false
 ) {
     val length: Int get() = paragraphs.sumOf { it.length }
 }

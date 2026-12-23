@@ -180,7 +180,7 @@ internal fun AnalysisContent(
                         }
                     }
                     Text(
-                        "每条结论都要附上原文，并在本机和原文逐字比对；对不上的不会显示为结论。本文和 AI 挑选的相关文章会发送给你设置的服务商。",
+                        "每条结论都要附上原文，并在本机和原文逐字比对；对不上的不会显示为结论。本文和 AI 挑选的相关文章会发送给你设置的服务商，第二次核对会把结论和引文发送给你选的核对模型。",
                         Modifier.padding(horizontal = 4.dp), style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant
                     )
                 }
@@ -193,9 +193,11 @@ internal fun AnalysisContent(
                             Text(running.label, style = MaterialTheme.typography.titleMedium)
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                 CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
-                                Text(running.stage.label, style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant)
+                                Text(
+                                    running.progress.stage.label + if (running.progress.read > 0) "，已读 ${running.progress.read} 篇相关文章" else "",
+                                    style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant)
                             }
-                            Sections(running.sections, actions.onCitation)
+                            Sections(running.progress.sections, actions.onCitation)
                         }
                     }
                 }
@@ -232,7 +234,7 @@ internal fun AnalysisContent(
 
 private fun requestOf(label: String) = AnalysisTask.entries.firstOrNull { it.label == label }?.toRequest() ?: questionRequest(label)
 
-/** 这次会用到哪些资料。相关文章由模型挑选，用户只决定挑多深。 */
+/** 这次会用到哪些资料。相关文章由模型挑选，用户只决定分析多深。 */
 @Composable
 private fun Sources(state: AnalysisUiState, reach: Reach, onReach: (Reach) -> Unit) {
     val scheme = MaterialTheme.colorScheme
@@ -247,7 +249,7 @@ private fun Sources(state: AnalysisUiState, reach: Reach, onReach: (Reach) -> Un
                 },
                 Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant
             )
-            if (state.related != null && state.related > 0) {
+            if (state.related != null) {
                 ChoiceRow(Reach.entries.map { it to it.label }, reach, onReach)
                 Text(reach.hint, Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
             }
@@ -310,7 +312,7 @@ private fun AnalysisCard(item: Analysis, actions: AnalysisActions, onRemove: () 
                 item.note?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant) }
                 HorizontalDivider(color = scheme.outlineVariant)
                 Text(
-                    "${item.model} · 输入 ${tokenLabel(item.input)} · 输出 ${tokenLabel(item.output)}", style = MonoStyle, fontSize = 11.sp, lineHeight = 16.sp,
+                    item.model + item.checker?.let { " · 核对 $it" }.orEmpty() + " · 输入 ${tokenLabel(item.input)} · 输出 ${tokenLabel(item.output)}", style = MonoStyle, fontSize = 11.sp, lineHeight = 16.sp,
                     fontWeight = FontWeight.Normal, color = scheme.onSurfaceVariant
                 )
             }

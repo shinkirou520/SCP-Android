@@ -46,6 +46,8 @@ data class ModelInfo(
     val id: String,
     val name: String = id,
     val maxOutput: Int? = null,
+    /** 一次最多能读多少 token；接口没有说明时为 null。 */
+    val maxInput: Int? = null,
     val retiring: Boolean = false,
     val style: ThinkingStyle? = null,
     val levels: List<String> = emptyList()

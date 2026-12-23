@@ -1,11 +1,9 @@
 package info.free.scp.data.ai
 
 import info.free.scp.service.HttpManager
-import info.free.scp.service.await
-import kotlinx.coroutines.Dispatchers
+import info.free.scp.service.fetch
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlinx.coroutines.withContext
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.OkHttpClient
@@ -86,8 +84,8 @@ class AiClient(private val http: OkHttpClient = shared, private val pause: suspe
     suspend fun models(config: AiConfig): List<ModelInfo> {
         val request = AiProtocol.modelsRequest(config.provider, config.current)
         try {
-            return http.newCall(request).await().use { response ->
-                val body = withContext(Dispatchers.IO) { response.body.string() }
+            return http.newCall(request).fetch { response ->
+                val body = response.body.string()
                 if (!response.isSuccessful) throw AiException(AiProtocol.failure(response.code, body, config.current.key))
                 AiProtocol.models(config.provider, body)
             }
@@ -142,10 +140,10 @@ class AiClient(private val http: OkHttpClient = shared, private val pause: suspe
         var retries = 0
         while (true) {
             val (status, body, wait) = try {
-                http.newCall(request).await().use { response ->
-                    if (response.isSuccessful) return null
-                    Triple(response.code, withContext(Dispatchers.IO) { response.body.string() }, response.header("retry-after")?.toLongOrNull())
-                }
+                http.newCall(request).fetch { response ->
+                    if (response.isSuccessful) null
+                    else Triple(response.code, response.body.string(), response.header("retry-after")?.toLongOrNull())
+                } ?: return null
             } catch (_: IOException) {
                 throw AiException("连接不上 ${request.url.host}，请检查网络")
             }

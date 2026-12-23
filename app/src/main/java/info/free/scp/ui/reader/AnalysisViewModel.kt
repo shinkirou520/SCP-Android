@@ -8,11 +8,11 @@ import info.free.scp.data.ai.AiException
 import info.free.scp.data.ai.AiSettings
 import info.free.scp.data.ai.Analysis
 import info.free.scp.data.ai.AnalysisArticle
+import info.free.scp.data.ai.AnalysisProgress
 import info.free.scp.data.ai.AnalysisStage
 import info.free.scp.data.ai.AnalysisStore
 import info.free.scp.data.ai.AnalysisTask
 import info.free.scp.data.ai.ArticleAnalyst
-import info.free.scp.data.ai.Section
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -38,7 +38,7 @@ data class AnalysisUiState(
     val failure: Failure? = null
 ) {
     @Immutable
-    data class Running(val label: String, val stage: AnalysisStage, val sections: List<Section> = emptyList())
+    data class Running(val label: String, val progress: AnalysisProgress)
     data class Failure(val request: AnalysisRequest, val message: String)
 }
 
@@ -69,12 +69,12 @@ class AnalysisViewModel internal constructor(
         if (work?.isActive == true) return
         val config = AiSettings.state.value
         mutableState.update {
-            it.copy(failure = null, running = AnalysisUiState.Running(request.label, AnalysisStage.PICKING))
+            it.copy(failure = null, running = AnalysisUiState.Running(request.label, AnalysisProgress(AnalysisStage.PICKING)))
         }
         work = viewModelScope.launch {
             try {
-                val result = analyst.analyse(config, article, request.label, request.text, state.value.items) { stage, sections ->
-                    mutableState.update { it.copy(running = it.running?.copy(stage = stage, sections = sections)) }
+                val result = analyst.analyse(config, article, request.label, request.text, state.value.items) { progress ->
+                    mutableState.update { it.copy(running = it.running?.copy(progress = progress)) }
                 }
                 mutableState.update { it.copy(items = it.items + result) }
                 store.save(article.link, state.value.items)

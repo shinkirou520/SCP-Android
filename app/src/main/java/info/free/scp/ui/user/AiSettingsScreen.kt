@@ -44,6 +44,7 @@ import info.free.scp.data.ai.AiException
 import info.free.scp.data.ai.AiPrompt
 import info.free.scp.data.ai.AiProvider
 import info.free.scp.data.ai.AiSettings
+import info.free.scp.data.ai.CheckModel
 import info.free.scp.data.ai.Effort
 import info.free.scp.data.ai.ModelInfo
 import info.free.scp.data.ai.Reach
@@ -62,7 +63,7 @@ import info.free.scp.ui.reader.analysisStore
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
-private enum class AiDialog { KEY, HOST, MODEL, MODEL_NAME, CLEAR }
+private enum class AiDialog { KEY, HOST, MODEL, MODEL_NAME, CHECK, CHECK_NAME, CLEAR }
 
 private sealed interface QueryState {
     data object Idle : QueryState
@@ -86,10 +87,13 @@ fun AiSettingsScreen() {
     var records by remember { mutableIntStateOf(0) }
     LaunchedEffect(Unit) { records = store.count() }
     var dialog by remember { mutableStateOf<AiDialog?>(null) }
+    var manualProvider by remember { mutableStateOf(config.provider) }
     var test by remember(config.provider, config.current.copy(info = null)) { mutableStateOf<TestState>(TestState.Idle) }
     val access = config.current
     var query by remember(config.provider) { mutableStateOf<QueryState>(QueryState.Idle) }
     var querying by remember(config.provider) { mutableStateOf<Job?>(null) }
+    var checkQuery by remember { mutableStateOf<QueryState>(QueryState.Idle) }
+    var checking by remember { mutableStateOf<Job?>(null) }
 
     fun save(next: AiAccess): Boolean {
         dialog = null
@@ -103,18 +107,25 @@ fun AiSettingsScreen() {
         querying?.cancel()
         query = QueryState.Running
         querying = scope.launch {
-            query = try {
-                AiSettings.learn(config.provider, asked, client.inspect(config.copy(access = config.access + (config.provider to asked))))
-                QueryState.Idle
-            } catch (failure: AiException) {
-                QueryState.Failed(failure.message.orEmpty())
-            }
+            query = client.look(config.copy(access = config.access + (config.provider to asked))) { AiSettings.learn(config.provider, asked, it) }
         }
     }
 
     fun choose(model: ModelInfo) {
         val next = access.copy(model = model.id, info = model)
         if (save(next) && model.style == null) inspect(next) else query = QueryState.Idle
+    }
+
+    fun chooseCheck(provider: AiProvider, model: ModelInfo) {
+        dialog = null
+        val chosen = CheckModel(provider, model.id, model.takeIf { it.style != null }, config.check?.effort ?: Effort.LOW)
+        AiSettings.update { copy(check = chosen) }
+        checking?.cancel()
+        checkQuery = QueryState.Idle
+        if (chosen.info != null) return
+        val asked = config.copy(check = chosen).checking() ?: return
+        checkQuery = QueryState.Running
+        checking = scope.launch { checkQuery = client.look(asked) { AiSettings.learnCheck(chosen, it) } }
     }
 
     ListScreen("AI 功能") {
@@ -147,15 +158,16 @@ fun AiSettingsScreen() {
 
                 GroupLabel("文章分析")
                 GroupCard {
-                    SwitchRow("第二次核对", "引文在本机比对之后，再请模型逐条检查引文能不能支持结论", config.recheck) { AiSettings.update { copy(recheck = it) } }
+                    SwitchRow("第二次核对", "引文在本机比对之后，再请你选的模型逐条检查引文能不能支持结论", config.recheck) { AiSettings.update { copy(recheck = it) } }
+                    if (config.recheck) CheckSettings(config, checkQuery) { dialog = AiDialog.CHECK }
                     RowDivider()
-                    Choice("相关文章", "由 AI 按问题挑选。" + config.reach.hint) {
+                    Choice("分析深度", config.reach.hint) {
                         ChoiceRow(Reach.entries.map { it to it.label }, config.reach) { AiSettings.update { copy(reach = it) } }
                     }
                     RowDivider()
                     EntryRow(null, "清除分析记录", if (records == 0) "没有保存的记录" else "$records 篇文章有记录") { if (records > 0) dialog = AiDialog.CLEAR }
                 }
-                Note("只有选择模型、查询、测试、分析、提问和智能搜索时才会联网请求。分析会发送文章正文，搜索会发送你的描述和目录里的候选条目，费用由服务商向你的账户收取。")
+                Note("只有选择模型、查询、测试、分析、提问和智能搜索时才会联网请求。分析会发送文章正文，第二次核对会发送结论和引文，搜索会发送你的描述和目录里的候选条目，费用由服务商向你的账户收取。")
             }
         }
     }
@@ -183,6 +195,14 @@ fun AiSettingsScreen() {
                 if (save(next)) inspect(next)
             }, onDismiss = { dialog = null }
         )
+        AiDialog.CHECK -> CheckSheet(client, config, onManual = {
+            manualProvider = it
+            dialog = AiDialog.CHECK_NAME
+        }, onDismiss = { dialog = null }, onChoose = ::chooseCheck)
+        AiDialog.CHECK_NAME -> ScpInputDialog(
+            "核对用的模型", "${manualProvider.label} 的模型名称", config.check?.takeIf { it.provider == manualProvider }?.model.orEmpty(), "保存", "取消", allowBlank = false,
+            onConfirm = { chooseCheck(manualProvider, ModelInfo(it.trim().removePrefix("models/"))) }, onDismiss = { dialog = null }
+        )
         AiDialog.CLEAR -> ScpConfirmDialog(
             "清除分析记录", "会删除 $records 篇文章的全部 AI 分析，不影响文章和阅读记录。", "清除", "取消", destructive = true,
             onConfirm = {
@@ -195,6 +215,13 @@ fun AiSettingsScreen() {
         )
         null -> Unit
     }
+}
+
+private suspend fun AiClient.look(config: AiConfig, learn: (ModelInfo) -> Unit): QueryState = try {
+    learn(inspect(config))
+    QueryState.Idle
+} catch (failure: AiException) {
+    QueryState.Failed(failure.message.orEmpty())
 }
 
 internal fun keyLabel(key: String): String = when {
@@ -287,14 +314,58 @@ private fun LevelRow(levels: List<String>, current: String?, onSelect: (String) 
     }
 }
 
+/** 第二次核对用哪个模型、想多久。 */
+@Composable
+private fun CheckSettings(config: AiConfig, query: QueryState, onPick: () -> Unit) {
+    val check = config.check
+    RowDivider()
+    EntryRow(
+        null, "核对用的模型", when {
+            check == null -> "还没有选择，选好后才会核对"
+            config.checking() == null -> "${check.provider.label} 的密钥已经删除，请重新选择"
+            query == QueryState.Running -> "${check.provider.label} · ${check.model}，正在查询思考强度"
+            query is QueryState.Failed -> "${check.provider.label} · ${check.model}，没能查到思考强度：${query.message}"
+            check.provider == config.provider && check.model == config.current.model -> "${check.provider.label} · ${check.model}，和分析用的是同一个"
+            else -> "${check.provider.label} · ${check.model}"
+        }, onPick
+    )
+    val checking = config.checking()
+    val levels = check?.info?.levels.orEmpty()
+    if (check != null && checking != null && levels.isNotEmpty()) {
+        RowDivider()
+        Choice("核对时的思考强度", "一般用最低的就够") {
+            LevelRow(levels, checking.level(check.effort)) { AiSettings.update { copy(check = check.copy(effort = it)) } }
+        }
+    }
+}
+
+/** 核对用的模型可以来自任何一家填过密钥的服务商。 */
+@Composable
+private fun CheckSheet(client: AiClient, config: AiConfig, onManual: (AiProvider) -> Unit, onDismiss: () -> Unit, onChoose: (AiProvider, ModelInfo) -> Unit) {
+    val usable = AiProvider.entries.filter { config.access.getValue(it).key.isNotEmpty() }
+    var provider by remember { mutableStateOf(config.check?.provider?.takeIf { it in usable } ?: usable.firstOrNull() ?: config.provider) }
+    val shown = config.copy(provider = provider, access = config.access.mapValues { (each, access) ->
+        access.copy(model = config.check?.takeIf { it.provider == each }?.model.orEmpty())
+    })
+    ModelSheet(client, shown, { onManual(provider) }, onDismiss, { onChoose(provider, it) }, "核对用的模型") {
+        if (usable.size > 1) ChoiceRow(usable.map { it to it.label }, provider) { provider = it }
+        else Text(
+            "想用其他服务商的模型，先在“服务”里切换过去并填写密钥。", Modifier.padding(horizontal = 24.dp, vertical = 4.dp),
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
+
 /** 向服务商查询这个密钥能用的模型。 */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ModelSheet(client: AiClient, config: AiConfig, onManual: () -> Unit, onDismiss: () -> Unit, onChoose: (ModelInfo) -> Unit) {
-    var models by remember { mutableStateOf<List<ModelInfo>?>(null) }
-    var failure by remember { mutableStateOf<String?>(null) }
-    var filter by remember { mutableStateOf("") }
-    LaunchedEffect(Unit) {
+private fun ModelSheet(client: AiClient, config: AiConfig, onManual: () -> Unit, onDismiss: () -> Unit, onChoose: (ModelInfo) -> Unit,
+    title: String = "选择模型", header: @Composable () -> Unit = {}
+) {
+    var models by remember(config.provider) { mutableStateOf<List<ModelInfo>?>(null) }
+    var failure by remember(config.provider) { mutableStateOf<String?>(null) }
+    var filter by remember(config.provider) { mutableStateOf("") }
+    LaunchedEffect(config.provider) {
         try {
             models = client.models(config)
         } catch (error: AiException) {
@@ -304,9 +375,10 @@ private fun ModelSheet(client: AiClient, config: AiConfig, onManual: () -> Unit,
     val scheme = MaterialTheme.colorScheme
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Row(Modifier.fillMaxWidth().padding(start = 24.dp, end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("选择模型", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+            Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
             TextButton(onClick = onManual) { Text("手动输入") }
         }
+        header()
         val all = models
         if (all == null && failure == null) LinearProgressIndicator(Modifier.fillMaxWidth())
         val problem = failure?.let { "没能取到模型列表：$it" } ?: "服务商没有返回可用的模型，可以手动输入名称".takeIf { all?.isEmpty() == true }

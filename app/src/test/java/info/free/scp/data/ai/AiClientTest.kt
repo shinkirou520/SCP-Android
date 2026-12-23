@@ -3,6 +3,7 @@ package info.free.scp.data.ai
 import com.sun.net.httpserver.HttpServer
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -13,6 +14,8 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.OkHttpClient
+import okhttp3.ResponseBody.Companion.asResponseBody
+import okio.buffer
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -158,14 +161,14 @@ class AiClientTest {
     @Test fun anthropicDescribesItsModels() = runBlocking {
         fun on(value: Boolean) = """{"supported":$value}"""
         replies += 200 to """{"data":[
-            {"id":"new","display_name":"New","max_tokens":128000,"lifecycle":"active","capabilities":{
+            {"id":"new","display_name":"New","max_tokens":128000,"max_input_tokens":1000000,"lifecycle":"active","capabilities":{
               "effort":{"supported":true,"low":${on(true)},"medium":${on(true)},"high":${on(true)},"max":${on(true)},"xhigh":null},
               "thinking":{"supported":true,"types":{"adaptive":${on(true)},"enabled":${on(false)}}}}},
             {"id":"old","display_name":"Old","max_tokens":64000,"lifecycle":"deprecated","capabilities":{
               "effort":{"supported":false,"low":${on(false)}},"thinking":{"supported":true,"types":{"adaptive":${on(false)},"enabled":${on(true)}}}}},
             {"id":"plain","capabilities":{"effort":{"supported":false},"thinking":{"supported":false,"types":{}}}}]}"""
         val models = client.models(config(AiProvider.ANTHROPIC, ""))
-        assertEquals(ModelInfo("new", "New", 128_000, false, ThinkingStyle.LEVELS, listOf("low", "medium", "high", "max")), models[0])
+        assertEquals(ModelInfo("new", "New", 128_000, 1_000_000, false, ThinkingStyle.LEVELS, listOf("low", "medium", "high", "max")), models[0])
         assertEquals(ThinkingStyle.BUDGET, models[1].style)
         assertTrue(models[1].retiring)
         assertEquals(ThinkingStyle.FIXED, models[2].style)
@@ -201,13 +204,13 @@ class AiClientTest {
 
     @Test fun probesGeminiLevels() = runBlocking {
         val refused = 400 to """{"error":{"message":"Thinking level is not supported for this model."}}"""
-        val list = 200 to """{"models":[{"name":"models/g","displayName":"G","outputTokenLimit":65536,"thinking":true,"supportedGenerationMethods":["generateContent"]},
+        val list = 200 to """{"models":[{"name":"models/g","displayName":"G","outputTokenLimit":65536,"inputTokenLimit":1048576,"thinking":true,"supportedGenerationMethods":["generateContent"]},
             {"name":"models/plain","supportedGenerationMethods":["generateContent"]}]}"""
         replies += list
         replies += refused
         repeat(3) { replies += 200 to "" }
         replies += refused
-        assertEquals(ModelInfo("g", "G", 65_536, false, ThinkingStyle.LEVELS, listOf("low", "medium", "high")), client.inspect(config(AiProvider.GEMINI, "g")))
+        assertEquals(ModelInfo("g", "G", 65_536, 1_048_576, false, ThinkingStyle.LEVELS, listOf("low", "medium", "high")), client.inspect(config(AiProvider.GEMINI, "g")))
         assertEquals("XHIGH", seen[1].body["generationConfig"]!!.jsonObject["thinkingConfig"]!!.jsonObject["thinkingLevel"]!!.jsonPrimitive.content)
         replies += list
         repeat(5) { replies += refused }
@@ -225,6 +228,33 @@ class AiClientTest {
         } catch (expected: AiException) {
             assertTrue(expected.message!!.startsWith("密钥无效"))
         }
+    }
+
+    /** Android 上主线程碰网络会直接闪退，读取和关闭响应都算。JVM 不检查，这里在响应体上自己检查。 */
+    @Test fun neverTouchesTheNetworkOnTheCallingThread() {
+        val caller = Executors.newSingleThreadExecutor { Thread(it, "caller") }.asCoroutineDispatcher()
+        val touched = java.util.Collections.synchronizedList(ArrayList<String>())
+        fun check(what: String) {
+            if (Thread.currentThread().name.startsWith("caller")) touched += what
+        }
+        val guarded = AiClient(OkHttpClient.Builder().addInterceptor { chain ->
+            val response = chain.proceed(chain.request())
+            val source = object : okio.ForwardingSource(response.body.source()) {
+                override fun read(sink: okio.Buffer, byteCount: Long): Long = super.read(sink, byteCount).also { check("read") }
+                override fun close() = super.close().also { check("close") }
+            }
+            response.newBuilder().body(source.buffer().asResponseBody(response.body.contentType(), response.body.contentLength())).build()
+        }.build()) { }
+        replies += 200 to """{"data":[{"id":"m-5"}]}"""
+        replies += 400 to """{"error":{"message":"bad reasoning_effort"}}"""
+        repeat(7) { replies += 200 to sse("{}") }
+        replies += 200 to sse("""{"choices":[{"delta":{"content":"好"}}]}""")
+        runBlocking(caller) {
+            guarded.inspect(config(AiProvider.OPENAI, "m-5"))
+            guarded.complete(config(AiProvider.OPENAI, "m-5"), Effort.LOW, prompt)
+        }
+        caller.close()
+        assertEquals(emptyList<String>(), touched)
     }
 
     @Test fun picksTheNearestLevel() {

@@ -11,9 +11,11 @@ import info.free.scp.ScpApplication
 import info.free.scp.data.settings.CREDENTIALS_FILE
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import java.security.GeneralSecurityException
 import java.security.KeyStore
+import java.security.ProviderException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -26,11 +28,29 @@ enum class AiProvider(val label: String, val host: String) {
     GEMINI("Gemini", "https://generativelanguage.googleapis.com")
 }
 
-/** 分析时挑选相关文章的范围。 */
-enum class Reach(val label: String, val hint: String, internal val direct: Int, internal val further: Int) {
-    SHALLOW("浅度", "从文中提到的文章里挑，最多 3 篇", 3, 0),
-    DEEP("深度", "多挑几篇，再从挑中的文章里往下找一层，最多 10 篇，更慢也更费额度", 6, 4)
+/**
+ * 分析的深浅完全由提示词决定，不规定读几篇：[picking] 告诉模型怎么挑相关文章，[writing] 告诉它怎么写。
+ * [follow] 表示挑中的文章里提到的文章还可以接着挑，直到模型说够了。
+ */
+enum class Reach(val label: String, val hint: String, internal val follow: Boolean, internal val picking: String, internal val writing: String) {
+    SHALLOW(
+        "浅度", "以本文原文为主，不读就看不懂时才参考其他文章", false,
+        "这次是浅度分析，要立足于正在读的这篇原文。只有不读某篇就看不懂本文的关键内容时才挑它；" +
+            "本文自己说得清楚的，一篇都不要挑，多数时候应当回答“无”。只有任务本身在问文章之间的关系时，才挑关系最直接的。",
+        "这次是浅度分析：仔细读 A 和它的后续分页，结论和引文都从那里来。其他资料只用来解释本文没有说明的名词或前情，不要展开讲别的文章；任务要求比较文章时除外。"
+    ),
+    DEEP(
+        "深度", "全面分析，相关文章由 AI 一层层找下去，更慢也更费额度", true,
+        "这次是深度分析，要全面。凡是对理解情节、设定、人物、伏笔或背景有实际帮助的都挑上，包括前因后果、同一系列、同一人物或组织的其他文章。" +
+            "读完后，这些文章里提到的文章会再给你挑一轮，直到你回答“无”。和任务无关、只是顺带一提的不要挑；读过的资料已经足够全面时回答“无”。",
+        "这次是深度分析：把全部资料通读之后再写，让它们互相印证，写清前因后果、设定来历、人物和伏笔，指出资料之间的出入。" +
+            "条数不受前面给的数量限制，以全面为准，但不要重复，每条仍然要有引文。"
+    )
 }
+
+/** 第二次核对用的模型，由用户单独选，可以来自另一家服务商。密钥和地址用那一家已经填好的。 */
+@Serializable
+data class CheckModel(val provider: AiProvider, val model: String, val info: ModelInfo? = null, val effort: String = Effort.LOW)
 
 /** [info] 是这个模型查到的能力，换模型或地址后作废。 */
 data class AiAccess(val key: String, val host: String, val model: String, val info: ModelInfo? = null) {
@@ -44,12 +64,18 @@ data class AiConfig(
     /** 想要的强度。换模型后不改动，实际用哪一档由 [level] 决定。 */
     val analysisEffort: String = Effort.MEDIUM,
     val searchEffort: String = Effort.LOW,
-    /** 写完后再发一次请求，逐条检查引文是否支持结论。 */
+    /** 写完后请 [check] 逐条检查引文是否支持结论。没有选模型时不核对，不拿分析用的模型代替。 */
     val recheck: Boolean = true,
+    val check: CheckModel? = null,
     val reach: Reach = Reach.SHALLOW
 ) {
     val current: AiAccess get() = access.getValue(provider)
     val ready: Boolean get() = current.key.isNotBlank() && current.model.isNotBlank()
+
+    /** 换成核对用的模型之后的配置；没有选，或那一家的密钥已经删掉时为 null。 */
+    fun checking(): AiConfig? = check?.let { chosen ->
+        copy(provider = chosen.provider, access = access + (chosen.provider to access.getValue(chosen.provider).copy(model = chosen.model, info = chosen.info)))
+    }?.takeIf { it.ready }
 
     /** 当前模型最接近 [wanted] 的一档；不能调节时为 null。还没查过的模型先按想要的试。 */
     fun level(wanted: String): String? = when (current.info?.style) {
@@ -83,18 +109,19 @@ object AiSettings {
                 key = prefs.getString("ai_key_$provider", null)?.let(box::open).orEmpty(),
                 host = prefs.getString("ai_host_$provider", null) ?: provider.host,
                 model = model,
-                info = prefs.getString("ai_info_$provider", null)?.let(::readInfo)?.takeIf { it.id == model }
+                info = prefs.getString("ai_info_$provider", null)?.let { read<ModelInfo>(it) }?.takeIf { it.id == model }
             )
         },
         // 上一版存的是大写的枚举名
         analysisEffort = prefs.getString("ai_effort", null)?.lowercase() ?: Effort.MEDIUM,
         searchEffort = prefs.getString("ai_search_effort", null)?.lowercase() ?: Effort.LOW,
         recheck = prefs.getBoolean("ai_recheck", true),
+        check = prefs.getString("ai_check", null)?.let { read<CheckModel>(it) },
         reach = pick(prefs.getString("ai_reach", null), Reach.SHALLOW)
     )
 
-    private fun readInfo(text: String): ModelInfo? = try {
-        json.decodeFromString<ModelInfo>(text)
+    private inline fun <reified T> read(text: String): T? = try {
+        json.decodeFromString<T>(text)
     } catch (_: IllegalArgumentException) {
         null
     }
@@ -110,6 +137,7 @@ object AiSettings {
             putString("ai_effort", next.analysisEffort)
             putString("ai_search_effort", next.searchEffort)
             putBoolean("ai_recheck", next.recheck)
+            if (next.check == null) remove("ai_check") else putString("ai_check", json.encodeToString(next.check))
             putString("ai_reach", next.reach.name)
         }
     }
@@ -119,13 +147,16 @@ object AiSettings {
         val model = access.model.trim().removePrefix("models/")
         val clean = AiAccess(access.key.trim(), cleanHost(provider, access.host), model, access.info?.takeIf { it.id == model })
         val sealed = if (clean.key.isEmpty()) "" else box.seal(clean.key) ?: return false
-        mutableState.value = mutableState.value.let { it.copy(access = it.access + (provider to clean)) }
+        val before = mutableState.value
+        mutableState.value = before.copy(access = before.access + (provider to clean))
         prefs.edit {
             if (sealed.isEmpty()) remove("ai_key_$provider") else putString("ai_key_$provider", sealed)
             putString("ai_host_$provider", clean.host)
             putString("ai_model_$provider", clean.model)
             if (clean.info == null) remove("ai_info_$provider") else putString("ai_info_$provider", json.encodeToString(clean.info))
         }
+        // 换了地址就是换了服务，那边不一定有原来选的核对模型
+        if (before.check?.provider == provider && before.access.getValue(provider).host != clean.host) update { copy(check = null) }
         return true
     }
 
@@ -133,6 +164,11 @@ object AiSettings {
     fun learn(provider: AiProvider, asked: AiAccess, info: ModelInfo) {
         val now = mutableState.value.access.getValue(provider)
         if (now.host == asked.host && now.model == info.id) setAccess(provider, now.copy(info = info))
+    }
+
+    fun learnCheck(asked: CheckModel, info: ModelInfo) {
+        val now = mutableState.value.check ?: return
+        if (now.provider == asked.provider && now.model == info.id) update { copy(check = now.copy(info = info)) }
     }
 }
 
@@ -191,6 +227,9 @@ private object KeystoreBox : KeyBox {
         Log.w("ScpAi", "key store: ${failure.javaClass.simpleName}")
         null
     } catch (failure: IllegalArgumentException) {
+        Log.w("ScpAi", "key store: ${failure.javaClass.simpleName}")
+        null
+    } catch (failure: ProviderException) { // 部分机型的密钥库出错时抛的是这个
         Log.w("ScpAi", "key store: ${failure.javaClass.simpleName}")
         null
     } catch (failure: java.io.IOException) {

@@ -116,6 +116,8 @@ class ScreensTest {
             if (exchange.requestURI.path == "/models") {
                 return@createContext answer(200, """{"data":[{"id":"demo-large","created":3},{"id":"demo-small","created":2},{"id":"demo-embedding","created":1}]}""")
             }
+            if ("\"reasoning_effort\":\"unknown\"" in prompt && "demo-small" in prompt) return@createContext answer(400, """{"error":{"message":"Unsupported value:
+                reasoning_effort 'unknown' with demo-small. Supported values are: 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', and 'max'."}}""".replace(Regex("\\s+"), " "))
             if ("\"reasoning_effort\":\"unknown\"" in prompt) return@createContext answer(400, """{"error":{"message":"Unsupported value: 'reasoning_effort'
                 does not support 'unknown' with demo-large. Supported values are: 'low', 'medium', 'high', and 'xhigh'."}}""".replace(Regex("\\s+"), " "))
             val text = when {
@@ -228,6 +230,14 @@ class ScreensTest {
             assertTrue(rule.onAllNodes(hasText("demo-embedding")).fetchSemanticsNodes().isEmpty())
             tap(hasText("demo-large"))
             find(hasText("低、中、高、很高"))
+            find(hasText("还没有选择，选好后才会核对"))
+            rule.onNode(hasText("核对用的模型")).performScrollTo()
+            tap(hasText("核对用的模型"))
+            shot("ai-check-models")
+            tap(hasText("demo-small"))
+            find(hasText("核对时的思考强度"))
+            rule.onNode(hasText("核对时的思考强度")).performScrollTo()
+            shot("ai-check")
             tap(hasText("测试"))
             find(hasText("连接正常", substring = true))
             shot("ai-settings")

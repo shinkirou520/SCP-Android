@@ -315,7 +315,7 @@ internal object AiProtocol {
     private fun anthropicModel(model: JsonObject): ModelInfo? {
         val id = model["id"].text ?: return null
         val known = ModelInfo(id, model["display_name"].text ?: id, model["max_tokens"].int.takeIf { it > 0 },
-            retiring = model["lifecycle"].text == "deprecated")
+            maxInput = model["max_input_tokens"].int.takeIf { it > 0 }, retiring = model["lifecycle"].text == "deprecated")
         val abilities = model["capabilities"].obj ?: return known
         val effort = abilities["effort"].obj
         val levels = Effort.sorted(effort.orEmpty().keys.filter { effort?.get(it).supported })
@@ -332,7 +332,8 @@ internal object AiProtocol {
         val id = model["id"].text ?: return null
         val outputs = model["architecture"].obj?.get("output_modalities") as? JsonArray
         if (if (outputs != null) outputs.none { it.text == "text" } else otherModels.containsMatchIn(id)) return null
-        val known = ModelInfo(id, model["name"].text ?: id, retiring = model["shutdown_date"].text != null || model["expiration_date"].text != null)
+        val known = ModelInfo(id, model["name"].text ?: id, maxInput = model["context_length"].int.takeIf { it > 0 },
+            retiring = model["shutdown_date"].text != null || model["expiration_date"].text != null)
         val levels = (model["reasoning"].obj?.get("supported_efforts") as? JsonArray).orEmpty().mapNotNull { it.text }
         val parameters = (model["supported_parameters"] as? JsonArray)?.mapNotNull { it.text }
         return when {
@@ -346,7 +347,7 @@ internal object AiProtocol {
         val id = model["name"].text?.removePrefix("models/") ?: return null
         val methods = model["supportedGenerationMethods"] as? JsonArray
         if (methods?.none { it.text == "generateContent" } == true || otherModels.containsMatchIn(id)) return null
-        val known = ModelInfo(id, model["displayName"].text ?: id, model["outputTokenLimit"].int.takeIf { it > 0 })
+        val known = ModelInfo(id, model["displayName"].text ?: id, model["outputTokenLimit"].int.takeIf { it > 0 }, model["inputTokenLimit"].int.takeIf { it > 0 })
         // 只说明能不能思考，不说明有哪些档位
         return if ((model["thinking"] as? JsonPrimitive)?.booleanOrNull == true) known else known.copy(style = ThinkingStyle.FIXED)
     }

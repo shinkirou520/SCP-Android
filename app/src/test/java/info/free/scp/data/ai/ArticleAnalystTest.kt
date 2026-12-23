@@ -29,13 +29,16 @@ class ArticleAnalystTest {
         start()
     }
     private val access = AiAccess("key", "http://localhost:${server.address.port}", "test-model")
-    private val config = AiConfig(AiProvider.OPENAI, AiProvider.entries.associateWith { access })
+    private val config = AiConfig(AiProvider.OPENAI, AiProvider.entries.associateWith { access }, check = CheckModel(AiProvider.OPENAI, "check-model"))
     private val pages = mapOf(
-        "/a/offset/1" to "<p>甲文第二页，钥匙在乙的手里。</p>", "/b" to "<p>乙文提到了红色的门。</p>", "/c" to "<p>丙文写了海的来历。</p>"
+        "/a/offset/1" to "<p>甲文第二页，钥匙在乙的手里。</p>", "/b" to "<p>乙文提到了红色的门。</p>", "/c" to "<p>丙文写了海的来历。</p>",
+        "/e" to "<p>戊文写了海里的鱼。</p>", "/f" to "<p>己文写了灯塔。</p>"
     )
     private val mentioned = mapOf(
         "/a" to listOf(RelatedDoc("/a/offset/1", "本文第 2 页", 1, page = true), RelatedDoc("/gone", "没了", 2), RelatedDoc("/b", "乙", 1), RelatedDoc("/d", "丁", 1)),
-        "/b" to listOf(RelatedDoc("/a", "甲", 3), RelatedDoc("/d", "丁", 1), RelatedDoc("/c", "丙", 2, contexts = listOf("海来自丙")))
+        "/b" to listOf(RelatedDoc("/a", "甲", 3), RelatedDoc("/d", "丁", 1), RelatedDoc("/c", "丙", 2, contexts = listOf("海来自丙"))),
+        "/c" to listOf(RelatedDoc("/e", "戊", 2), RelatedDoc("/f", "己", 1)),
+        "/f" to listOf(RelatedDoc("/g", "庚", 1), RelatedDoc("/b", "乙", 1))
     )
     private val analyst = ArticleAnalyst(AiClient(OkHttpClient()) { }, { link, _ -> mentioned[link].orEmpty() }) { pages[it] }
     private val article = AnalysisArticle("/a", "甲", "<p>甲文里有一扇红色的门，门后是海。</p>")
@@ -43,7 +46,7 @@ class ArticleAnalystTest {
     @After fun stop() = server.stop(0)
 
     private fun run(config: AiConfig = this.config, history: List<Analysis> = emptyList(), onStage: (AnalysisStage) -> Unit = {}): Analysis = runBlocking {
-        analyst.analyse(config, article, "速览", "概括", history) { stage, _ -> onStage(stage) }
+        analyst.analyse(config, article, "速览", "概括", history) { onStage(it.stage) }
     }
 
     private val answer = "## 概况\n- 门是红色的。[[A1|一扇红色的门]][[C1|红色的门]]\n- 门后是沙漠。[[A1|门后是海]]\n- 有一条龙。[[A1|一条绿色的龙]]"
@@ -56,6 +59,8 @@ class ArticleAnalystTest {
         assertEquals(listOf("门是红色的。"), result.claims.map { it.text })
         assertEquals(listOf("引文不足以支持：原文说门后是海", "引文在原文里找不到"), result.rejected.map { it.problem })
         assertTrue(result.rechecked)
+        assertEquals("核对要用另外选的模型", listOf("test-model", "test-model", "check-model"), requests.map(::modelOf))
+        assertEquals("check-model", result.checker)
         assertEquals("没能取到：没了", result.note)
         assertTrue("分页不用挑，一定读", "B1 甲文第二页" in requests[1])
         assertFalse("分页不出现在候选里", "本文第 2 页" in requests[0])
@@ -89,17 +94,73 @@ class ArticleAnalystTest {
     @Test fun deepReachFollowsThePickedArticles() {
         replies += 200 to PICKS
         replies += 200 to "1|海的来历"
+        replies += 200 to "1|海里有什么\n2|灯塔的来历"
+        replies += 200 to "无"
         replies += 200 to answer
         val stages = ArrayList<AnalysisStage>()
         val result = run(config.copy(recheck = false, reach = Reach.DEEP)) { if (stages.lastOrNull() != it) stages += it }
-        assertEquals(listOf("乙", "丙"), result.picked.map { it.title })
+        assertEquals(listOf("乙", "丙", "戊", "己"), result.picked.map { it.title })
         assertTrue("海来自丙" in requests[1])
         assertFalse("正在读的和第一轮没挑的不再问", "丁" in requests[1] || "1. 甲" in requests[1])
-        assertTrue("D1 丙文写了海的来历" in requests[2])
+        assertTrue("D1 丙文写了海的来历" in requests[4] && "F1 己文写了灯塔" in requests[4])
+        assertTrue("告诉模型读过什么", "已经读过的相关文章：乙、丙" in requests[2])
+        assertTrue("挑选和写作都要按深度来", Reach.DEEP.picking in requests[0] && Reach.DEEP.writing in requests[4])
         assertEquals(
-            listOf(AnalysisStage.READING, AnalysisStage.PICKING, AnalysisStage.READING, AnalysisStage.PICKING, AnalysisStage.READING, AnalysisStage.THINKING, AnalysisStage.WRITING),
+            List(4) { listOf(AnalysisStage.READING, AnalysisStage.PICKING) }.flatten() + listOf(AnalysisStage.THINKING, AnalysisStage.WRITING),
             stages
         )
+    }
+
+    private fun modelOf(request: String) = Regex("\"model\":\"([^\"]+)\"").find(request)!!.groupValues[1]
+
+    @Test fun shallowReachAsksOnceAndStaysWithTheArticle() {
+        replies += 200 to PICKS
+        replies += 200 to answer
+        run(config.copy(recheck = false))
+        assertEquals("读过乙之后不再往下找", 2, requests.size)
+        assertTrue(Reach.SHALLOW.picking in requests[0] && Reach.SHALLOW.writing in requests[1])
+    }
+
+    @Test fun numberOfArticlesIsUpToTheModel() {
+        val many = (1..40).map { RelatedDoc("/m$it", "第 $it 篇", 1) }
+        val analyst = ArticleAnalyst(AiClient(OkHttpClient()) { }, { link, _ -> if (link == "/a") many else emptyList() }) { "<p>这一篇是 $it。</p>" }
+        replies += 200 to (1..40).joinToString("\n") { "$it|有关" }
+        replies += 200 to "- 第四十篇有它自己的名字。[[AO1|这一篇是 /m40]]"
+        val result = runBlocking { analyst.analyse(config.copy(recheck = false), article, "速览", "概括", emptyList()) { } }
+        assertEquals(40, result.picked.size)
+        assertEquals("/m40", result.claims.single().citations.single().link)
+    }
+
+    @Test fun stopsAtWhatTheModelCanRead() {
+        val info = ModelInfo("test-model", maxInput = 36) // 折合 25 个字，本文加上乙就满了
+        val small = config.copy(recheck = false, reach = Reach.DEEP, access = config.access.mapValues { it.value.copy(info = info) })
+        val analyst = ArticleAnalyst(AiClient(OkHttpClient()) { }, { link, _ -> mentioned[link].orEmpty().filter { !it.page } }) { pages[it] }
+        replies += 200 to "2|门的来历"
+        replies += 200 to "- 门是红色的。[[A1|一扇红色的门]]"
+        val result = runBlocking { analyst.analyse(small, article, "速览", "概括", emptyList()) { } }
+        assertEquals(listOf("乙"), result.picked.map { it.title })
+        assertTrue(result.note!!, "没有再往下找" in result.note)
+    }
+
+    @Test fun neverChecksWithAModelTheUserDidNotChoose() {
+        replies += 200 to PICKS
+        replies += 200 to answer
+        val result = run(config.copy(check = null))
+        assertEquals(2, requests.size)
+        assertFalse(result.rechecked)
+        assertTrue(result.note!!, "还没有选好核对用的模型" in result.note)
+    }
+
+    @Test fun checkModelMayComeFromAnotherProvider() {
+        val other = config.copy(
+            access = config.access + (AiProvider.ANTHROPIC to access.copy(key = "other-key", model = "unused")),
+            check = CheckModel(AiProvider.ANTHROPIC, "checker")
+        )
+        val checking = other.checking()!!
+        assertEquals(AiProvider.ANTHROPIC, checking.provider)
+        assertEquals("other-key" to "checker", checking.current.let { it.key to it.model })
+        assertEquals("分析用的模型不变", "test-model", other.current.model)
+        assertEquals(null, other.copy(access = other.access + (AiProvider.ANTHROPIC to access.copy(key = ""))).checking())
     }
 
     @Test fun badPicksAreIgnored() {
@@ -109,13 +170,13 @@ class ArticleAnalystTest {
         assertEquals(emptyList<Picked>(), result.picked)
         assertTrue(result.note!!, "没有按格式挑选" in result.note)
         val pool = listOf(RelatedDoc("/x", "X", 1), RelatedDoc("/y", "Y", 1))
-        assertEquals(listOf("/y"), RelatedPicker.parse("2|要紧\n7|编造\n1|多余", pool, 1)!!.map { it.first.link })
-        assertEquals(emptyList<Any>(), RelatedPicker.parse("无。", pool, 3))
+        assertEquals(listOf("/y"), RelatedPicker.parse("2|要紧\n7|编造", pool)!!.map { it.first.link })
+        assertEquals(emptyList<Any>(), RelatedPicker.parse("无。", pool))
     }
 
     @Test fun picturesOnlyArticlesAreRefusedBeforeAnyRequest() {
         try {
-            runBlocking { analyst.analyse(config, article.copy(html = "<img src='a.png'>"), "速览", "概括", emptyList()) { _, _ -> } }
+            runBlocking { analyst.analyse(config, article.copy(html = "<img src='a.png'>"), "速览", "概括", emptyList()) { } }
             org.junit.Assert.fail()
         } catch (expected: AiException) {
             assertEquals(0, requests.size)
