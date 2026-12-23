@@ -263,7 +263,8 @@ fun ReaderScreen(link: String, title: String) {
                     is ReaderContent.Unavailable -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         MessageState(
                             content.title, message = content.message, icon = Icons.Outlined.CloudOff,
-                            action = "重试", onAction = { model.load() }
+                            action = "重试", onAction = { model.load() },
+                            secondAction = "网页模式".takeIf { content.canTryWeb }, onSecondAction = model::toggleWeb
                         )
                     }
                     else -> if (!pageReady && !isWeb) SkeletonRows(6, Modifier.padding(top = topInset + 16.dp))

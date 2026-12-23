@@ -35,7 +35,7 @@ sealed interface ReaderContent {
 
     /** 直接浏览原站。 */
     data object Web : ReaderContent
-    data class Unavailable(val title: String, val message: String) : ReaderContent
+    data class Unavailable(val title: String, val message: String, val canTryWeb: Boolean = false) : ReaderContent
 }
 
 @Immutable
@@ -112,7 +112,7 @@ class ReaderViewModel(val link: String, initialTitle: String) : ViewModel() {
             val article = ready ?: ArticleLoader.load(link, forceOnline) { found ->
                 mutableState.update { it.copy(title = found?.title ?: it.title, entry = found) }
             }
-            val title = article.entry?.title ?: state.value.title
+            val title = article.entry?.title ?: (article.result as? DetailReadResult.Hit)?.title ?: state.value.title
             UserLibrary.recordOpened(link, title)
             val author = (if (forceOnline) AuthorStyles.fetch(link) else null) ?: state.value.author ?: AuthorStyles.cached(link)
             mutableState.update {
@@ -162,10 +162,12 @@ class ReaderViewModel(val link: String, initialTitle: String) : ViewModel() {
     private fun contentOf(result: DetailReadResult): ReaderContent = when (result) {
         is DetailReadResult.Hit -> ReaderContent.Article(result.html)
         DetailReadResult.NotFound -> ReaderContent.Unavailable("页面不存在", "中文站还没有这篇文档，或者已被删除")
-        DetailReadResult.Missing -> ReaderContent.Unavailable("没有正文", "数据源里还没有这篇文档的正文，可以试试网页模式")
-        DetailReadResult.Failed -> ReaderContent.Unavailable("加载失败",
-            if (HttpManager.isOnline()) "正文服务器没有响应，可以重试或改用网页模式"
-            else "当前没有网络，本地也没有这篇的正文。可以在“我的 → 本地数据”里下载离线正文")
+        DetailReadResult.Missing, DetailReadResult.Failed ->
+            if (HttpManager.isOnline()) {
+                ReaderContent.Unavailable("加载失败", "没能取到正文，可以重试，或用网页模式打开原页面", canTryWeb = true)
+            } else {
+                ReaderContent.Unavailable("加载失败", "当前没有网络，本地也没有这篇的正文。可以在“我的 → 本地数据”里下载离线正文")
+            }
     }
 
     fun toggleWeb() {

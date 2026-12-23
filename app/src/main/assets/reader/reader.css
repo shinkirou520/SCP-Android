@@ -140,6 +140,7 @@ html.night a.footnoteref { color: var(--accent); }
 .content-panel { border: 1px solid var(--line); border-radius: 12px; background: var(--card); overflow: hidden; }
 .content-panel .panel-heading { padding: .5em 1em; font-weight: 700; background: var(--accent-c); color: var(--on-accent-c); }
 .content-panel .panel-body { padding: .2em 1em; } .content-panel .panel-footer { padding: .4em 1em; font-size: .86em; text-align: right; }
+.content-panel:not(:has(> .panel-body)) { padding: .2em 1em; } /* 系列目录：外框里直接是内容 */
 .licensebox { font-size: .88em; }
 .wiki-note, .info-container { margin: 1em 0; }
 .printuser img { display: none; }

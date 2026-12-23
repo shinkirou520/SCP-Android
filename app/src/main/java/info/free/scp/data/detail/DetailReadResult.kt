@@ -3,7 +3,8 @@ package info.free.scp.data.detail
 import info.free.scp.bean.ScpDetail
 
 internal sealed interface DetailReadResult {
-    data class Hit(val html: String, val tags: String?) : DetailReadResult
+    /** [title] 只有取自中文站页面时才有。 */
+    data class Hit(val html: String, val tags: String?, val title: String? = null) : DetailReadResult
     data object Missing : DetailReadResult
     data object NotFound : DetailReadResult
     data object Failed : DetailReadResult

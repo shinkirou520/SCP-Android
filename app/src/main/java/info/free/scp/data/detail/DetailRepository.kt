@@ -9,15 +9,25 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import retrofit2.HttpException
 
-/** 正文：本地库优先，没有时联网。 */
+/** 正文：本地库优先，再问正文接口，最后直接取中文站的页面。 */
 internal object DetailRepository {
-    suspend fun load(link: String): DetailReadResult = when (val local = loadOffline(link)) {
-        is DetailReadResult.Hit -> local
-        else -> when (val online = loadOnline(link)) {
-            // 联网失败时，本地库明确记录的“不存在”更有用
-            DetailReadResult.Failed -> if (local == DetailReadResult.NotFound) local else online
-            else -> online
-        }
+    private val site by lazy { SitePage() }
+
+    suspend fun load(link: String): DetailReadResult =
+        loadOffline(link).takeIf { it is DetailReadResult.Hit } ?: loadOnline(link)
+
+    /** 结果只会是 Hit、NotFound（中文站说没有）或 Failed。 */
+    suspend fun loadOnline(link: String): DetailReadResult = online(link, ::loadFromApi, site::load)
+
+    /** 接口没有某篇不代表中文站没有，所以除了取到正文以外都要再问中文站。 */
+    internal suspend fun online(
+        link: String,
+        api: suspend (String) -> DetailReadResult,
+        site: suspend (String) -> DetailReadResult
+    ): DetailReadResult {
+        // 接口不支持带斜杠的链接，不必多问一次
+        val known = if ('/' in DetailLinkResolver.toApiPath(link)) DetailReadResult.Missing else api(link)
+        return if (known is DetailReadResult.Hit) known else site(link)
     }
 
     suspend fun loadOffline(link: String): DetailReadResult {
@@ -34,7 +44,7 @@ internal object DetailRepository {
         }
     }
 
-    suspend fun loadOnline(link: String): DetailReadResult = withContext(Dispatchers.IO) {
+    private suspend fun loadFromApi(link: String): DetailReadResult = withContext(Dispatchers.IO) {
         val path = DetailLinkResolver.toApiPath(link)
         try {
             val response = HttpManager.api.getDetail(path)

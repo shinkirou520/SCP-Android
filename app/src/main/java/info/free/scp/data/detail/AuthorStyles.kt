@@ -83,18 +83,29 @@ internal object AuthorStyles {
                     buffer.readUtf8(minOf(buffer.size, MAX_PAGE))
                 }
             }
-            AuthorStyle.parse(page).also { style ->
-                directory.mkdirs()
-                val target = file(link)
-                val fresh = File(directory, "${target.name}.new")
-                fresh.writeText(JSONArray(style.blocks).toString())
-                if (!fresh.renameTo(target)) fresh.delete()
-            }
+            AuthorStyle.parse(page).also { save(link, it) }
         } catch (_: IOException) {
             null
         } catch (_: IllegalArgumentException) {
             null // 链接不是合法网址
         }
+    }
+
+    /** 已经为别的用途取到了原页面，顺便留下样式。 */
+    suspend fun keep(link: String, page: String) = withContext(Dispatchers.IO) {
+        try {
+            save(link, AuthorStyle.parse(page))
+        } catch (_: IOException) {
+            // 没存下来就等页面打开后再取
+        }
+    }
+
+    private fun save(link: String, style: AuthorStyle) {
+        directory.mkdirs()
+        val target = file(link)
+        val fresh = File(directory, "${target.name}.new")
+        fresh.writeText(JSONArray(style.blocks).toString())
+        if (!fresh.renameTo(target)) fresh.delete()
     }
 
     private fun file(link: String) = File(directory, fileKey(link))
