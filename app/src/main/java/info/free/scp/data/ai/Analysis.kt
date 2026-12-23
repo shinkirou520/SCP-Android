@@ -21,6 +21,10 @@ data class Claim(
 @Serializable
 data class Section(val title: String, val claims: List<Claim>)
 
+/** 模型挑来参考的相关文章和它给的理由。 */
+@Serializable
+data class Picked(val link: String, val title: String, val reason: String)
+
 /** 一次分析的结果。[rejected] 是没通过核对的条目，单独收起来，不和正文混在一起。 */
 @Serializable
 data class Analysis(
@@ -32,7 +36,8 @@ data class Analysis(
     val rechecked: Boolean,
     val input: Int = 0,
     val output: Int = 0,
-    val note: String? = null
+    val note: String? = null,
+    val picked: List<Picked> = emptyList()
 ) {
     val claims: List<Claim> get() = sections.flatMap { it.claims }
 }

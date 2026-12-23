@@ -56,6 +56,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import info.free.scp.SCPConstants.SCP_SITE_URL
+import info.free.scp.data.ai.AnalysisArticle
 import info.free.scp.data.detail.DetailLinkResolver
 import info.free.scp.data.reading.UserLibrary
 import info.free.scp.data.settings.AppSettings
@@ -279,6 +280,10 @@ fun ReaderScreen(link: String, title: String, quote: String = "") {
                         if (chosen == SnackbarResult.ActionPerformed) side = SidePanel.ANALYSIS
                     }
                 }
+            },
+            onDocument = { doc ->
+                if (!besides) side = SidePanel.NONE
+                navigator.openLinked(doc.link, doc.title)
             },
             onSettings = {
                 if (!besides) side = SidePanel.NONE

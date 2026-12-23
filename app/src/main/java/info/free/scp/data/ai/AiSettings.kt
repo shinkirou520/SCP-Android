@@ -11,6 +11,7 @@ import info.free.scp.ScpApplication
 import info.free.scp.data.settings.CREDENTIALS_FILE
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.serialization.json.Json
 import java.security.GeneralSecurityException
 import java.security.KeyStore
 import javax.crypto.Cipher
@@ -18,44 +19,44 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
-/** 三种接口协议。换服务商但协议相同时，只改地址和模型。 */
-enum class AiProvider(val label: String, val host: String, val models: List<String>, val defaultModel: String) {
-    ANTHROPIC(
-        "Anthropic", "https://api.anthropic.com",
-        listOf("claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5", "claude-fable-5-2"), "claude-opus-5-6"
-    ),
-    OPENAI(
-        "OpenAI", "https://api.openai.com/v1",
-        listOf("gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna"), "gpt-6.2-sol"
-    ),
-    GEMINI(
-        "Gemini", "https://generativelanguage.googleapis.com",
-        listOf("gemini-4-carbon", "gemini-4-neon", "gemini-helium", "gemini-4-hydrogen"), "gemini-helium"
-    )
+/** 三种接口协议。模型名不写在应用里，一律向服务商查询。 */
+enum class AiProvider(val label: String, val host: String) {
+    ANTHROPIC("Anthropic", "https://api.anthropic.com"),
+    OPENAI("OpenAI", "https://api.openai.com/v1"),
+    GEMINI("Gemini", "https://generativelanguage.googleapis.com")
 }
 
-/** 思考强度。各家的取值由 [AiProtocol] 对应；模型不支持的档位会自动降一档。 */
-enum class Effort(val label: String, internal val wire: String) {
-    LOW("低", "low"), MEDIUM("中", "medium"), HIGH("高", "high"), XHIGH("很高", "xhigh"), MAX("最高", "max")
+/** 分析时挑选相关文章的范围。 */
+enum class Reach(val label: String, val hint: String, internal val direct: Int, internal val further: Int) {
+    SHALLOW("浅度", "从文中提到的文章里挑，最多 3 篇", 3, 0),
+    DEEP("深度", "多挑几篇，再从挑中的文章里往下找一层，最多 10 篇，更慢也更费额度", 6, 4)
 }
 
-data class AiAccess(val key: String, val host: String, val model: String) {
+/** [info] 是这个模型查到的能力，换模型或地址后作废。 */
+data class AiAccess(val key: String, val host: String, val model: String, val info: ModelInfo? = null) {
     /** 密钥不能随日志或崩溃报告带出去。 */
     override fun toString() = "AiAccess(host=$host, model=$model)"
 }
 
 data class AiConfig(
     val provider: AiProvider = AiProvider.ANTHROPIC,
-    val access: Map<AiProvider, AiAccess> = AiProvider.entries.associateWith { AiAccess("", it.host, it.defaultModel) },
-    val analysisEffort: Effort = Effort.MEDIUM,
-    val searchEffort: Effort = Effort.LOW,
+    val access: Map<AiProvider, AiAccess> = AiProvider.entries.associateWith { AiAccess("", it.host, "") },
+    /** 想要的强度。换模型后不改动，实际用哪一档由 [level] 决定。 */
+    val analysisEffort: String = Effort.MEDIUM,
+    val searchEffort: String = Effort.LOW,
     /** 写完后再发一次请求，逐条检查引文是否支持结论。 */
     val recheck: Boolean = true,
-    /** 分析时默认附上几篇相关文章。 */
-    val linkedDocs: Int = 3
+    val reach: Reach = Reach.SHALLOW
 ) {
     val current: AiAccess get() = access.getValue(provider)
-    val ready: Boolean get() = current.key.isNotBlank()
+    val ready: Boolean get() = current.key.isNotBlank() && current.model.isNotBlank()
+
+    /** 当前模型最接近 [wanted] 的一档；不能调节时为 null。还没查过的模型先按想要的试。 */
+    fun level(wanted: String): String? = when (current.info?.style) {
+        null -> wanted
+        ThinkingStyle.FIXED -> null
+        else -> Effort.nearest(current.info?.levels.orEmpty(), wanted)
+    }
 }
 
 /**
@@ -63,7 +64,7 @@ data class AiConfig(
  * 接口地址也算在内，否则一份改过地址的备份就能把密钥引到别处。
  */
 object AiSettings {
-    val LINKED_DOCS = listOf(0, 3, 5, 8)
+    private val json = Json { ignoreUnknownKeys = true }
 
     private val prefs: SharedPreferences by lazy {
         ScpApplication.context.getSharedPreferences(CREDENTIALS_FILE, Context.MODE_PRIVATE)
@@ -77,17 +78,26 @@ object AiSettings {
     private fun load() = AiConfig(
         provider = pick(prefs.getString("ai_provider", null), AiProvider.ANTHROPIC),
         access = AiProvider.entries.associateWith { provider ->
+            val model = prefs.getString("ai_model_$provider", null).orEmpty()
             AiAccess(
                 key = prefs.getString("ai_key_$provider", null)?.let(box::open).orEmpty(),
                 host = prefs.getString("ai_host_$provider", null) ?: provider.host,
-                model = prefs.getString("ai_model_$provider", null) ?: provider.defaultModel
+                model = model,
+                info = prefs.getString("ai_info_$provider", null)?.let(::readInfo)?.takeIf { it.id == model }
             )
         },
-        analysisEffort = pick(prefs.getString("ai_effort", null), Effort.MEDIUM),
-        searchEffort = pick(prefs.getString("ai_search_effort", null), Effort.LOW),
+        // 上一版存的是大写的枚举名
+        analysisEffort = prefs.getString("ai_effort", null)?.lowercase() ?: Effort.MEDIUM,
+        searchEffort = prefs.getString("ai_search_effort", null)?.lowercase() ?: Effort.LOW,
         recheck = prefs.getBoolean("ai_recheck", true),
-        linkedDocs = prefs.getInt("ai_linked", 3)
+        reach = pick(prefs.getString("ai_reach", null), Reach.SHALLOW)
     )
+
+    private fun readInfo(text: String): ModelInfo? = try {
+        json.decodeFromString<ModelInfo>(text)
+    } catch (_: IllegalArgumentException) {
+        null
+    }
 
     private inline fun <reified T : Enum<T>> pick(name: String?, fallback: T): T =
         enumValues<T>().firstOrNull { it.name == name } ?: fallback
@@ -97,25 +107,32 @@ object AiSettings {
         mutableState.value = next
         prefs.edit {
             putString("ai_provider", next.provider.name)
-            putString("ai_effort", next.analysisEffort.name)
-            putString("ai_search_effort", next.searchEffort.name)
+            putString("ai_effort", next.analysisEffort)
+            putString("ai_search_effort", next.searchEffort)
             putBoolean("ai_recheck", next.recheck)
-            putInt("ai_linked", next.linkedDocs)
+            putString("ai_reach", next.reach.name)
         }
     }
 
-    /** 空白的地址和模型恢复成默认值。返回 false 表示密钥没能加密保存。 */
+    /** 空白的地址恢复成默认值。返回 false 表示密钥没能加密保存。 */
     fun setAccess(provider: AiProvider, access: AiAccess): Boolean {
-        val clean = AiAccess(
-            access.key.trim(), cleanHost(provider, access.host), access.model.trim().removePrefix("models/").ifEmpty { provider.defaultModel })
+        val model = access.model.trim().removePrefix("models/")
+        val clean = AiAccess(access.key.trim(), cleanHost(provider, access.host), model, access.info?.takeIf { it.id == model })
         val sealed = if (clean.key.isEmpty()) "" else box.seal(clean.key) ?: return false
         mutableState.value = mutableState.value.let { it.copy(access = it.access + (provider to clean)) }
         prefs.edit {
             if (sealed.isEmpty()) remove("ai_key_$provider") else putString("ai_key_$provider", sealed)
             putString("ai_host_$provider", clean.host)
             putString("ai_model_$provider", clean.model)
+            if (clean.info == null) remove("ai_info_$provider") else putString("ai_info_$provider", json.encodeToString(clean.info))
         }
         return true
+    }
+
+    /** 记下查到的能力。查询期间用户可能已经换了模型，这时丢弃。 */
+    fun learn(provider: AiProvider, asked: AiAccess, info: ModelInfo) {
+        val now = mutableState.value.access.getValue(provider)
+        if (now.host == asked.host && now.model == info.id) setAccess(provider, now.copy(info = info))
     }
 }
 

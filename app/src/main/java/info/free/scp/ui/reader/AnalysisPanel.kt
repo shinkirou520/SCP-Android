@@ -23,7 +23,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -41,7 +40,6 @@ import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material3.AssistChip
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
@@ -80,10 +78,13 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import info.free.scp.data.ai.AiSettings
 import info.free.scp.data.ai.Analysis
+import info.free.scp.data.ai.AnalysisArticle
 import info.free.scp.data.ai.AnalysisTask
 import info.free.scp.data.ai.Citation
 import info.free.scp.data.ai.Claim
 import info.free.scp.data.ai.ClaimKind
+import info.free.scp.data.ai.Picked
+import info.free.scp.data.ai.Reach
 import info.free.scp.data.ai.Section
 import info.free.scp.ui.common.GroupCard
 import info.free.scp.ui.common.MessageState
@@ -102,6 +103,7 @@ internal class AnalysisActions(
     val draft: String,
     val onDraft: (String) -> Unit,
     val onCitation: (Citation) -> Unit,
+    val onDocument: (Picked) -> Unit,
     val onSettings: () -> Unit
 )
 
@@ -125,7 +127,8 @@ private fun AnalysisPanel(model: AnalysisViewModel, article: AnalysisArticle, ac
     LaunchedEffect(model, article) { model.prepare(article) }
     AnalysisContent(
         state, config.ready, "${config.provider.label} · ${config.current.model}", actions, onClose,
-        onAsk = model::ask, onStop = model::stop, onRemove = model::remove, onChoose = model::choose
+        onAsk = model::ask, onStop = model::stop, onRemove = model::remove,
+        reach = config.reach, onReach = { AiSettings.update { copy(reach = it) } }
     )
 }
 
@@ -139,7 +142,8 @@ internal fun AnalysisContent(
     onAsk: (AnalysisRequest) -> Unit,
     onStop: () -> Unit,
     onRemove: (Analysis) -> Unit,
-    onChoose: (String, Boolean) -> Unit
+    reach: Reach,
+    onReach: (Reach) -> Unit
 ) {
     val scheme = MaterialTheme.colorScheme
     Column(Modifier.fillMaxSize().navigationBarsPadding().imePadding()) {
@@ -153,7 +157,7 @@ internal fun AnalysisContent(
         }
         if (!ready && state.items.isEmpty()) {
             MessageState(
-                "还没有设置 AI", message = "填写 Anthropic、OpenAI 或 Gemini 的 API 密钥后，就能分析这篇文章。",
+                "还没有设置 AI", message = "填写 Anthropic、OpenAI 或 Gemini 的 API 密钥并选好模型后，就能分析这篇文章。",
                 icon = Icons.Outlined.AutoAwesome, action = "去设置", onAction = actions.onSettings
             )
             return@Column
@@ -166,7 +170,7 @@ internal fun AnalysisContent(
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            item(key = "sources") { Sources(state, onChoose) }
+            item(key = "sources") { Sources(state, reach, onReach) }
             if (empty) item(key = "tasks") {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     GroupCard {
@@ -176,12 +180,12 @@ internal fun AnalysisContent(
                         }
                     }
                     Text(
-                        "每条结论都要附上原文，并在本机和原文逐字比对；对不上的不会显示为结论。本文和选中的相关文章会发送给你设置的服务商。",
+                        "每条结论都要附上原文，并在本机和原文逐字比对；对不上的不会显示为结论。本文和 AI 挑选的相关文章会发送给你设置的服务商。",
                         Modifier.padding(horizontal = 4.dp), style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant
                     )
                 }
             }
-            items(state.items) { AnalysisCard(it, actions.onCitation, { onRemove(it) }, { onAsk(requestOf(it.question)) }) }
+            items(state.items) { AnalysisCard(it, actions, { onRemove(it) }, { onAsk(requestOf(it.question)) }) }
             state.running?.let { running ->
                 item(key = "running") {
                     OutlinedPanel(Modifier.fillMaxWidth()) {
@@ -228,42 +232,47 @@ internal fun AnalysisContent(
 
 private fun requestOf(label: String) = AnalysisTask.entries.firstOrNull { it.label == label }?.toRequest() ?: questionRequest(label)
 
-/** 这次会用到哪些资料。相关文章可以增减。 */
+/** 这次会用到哪些资料。相关文章由模型挑选，用户只决定挑多深。 */
 @Composable
-private fun Sources(state: AnalysisUiState, onChoose: (String, Boolean) -> Unit) {
-    var open by rememberSaveable { mutableStateOf(false) }
-    val related = state.related
+private fun Sources(state: AnalysisUiState, reach: Reach, onReach: (Reach) -> Unit) {
+    val scheme = MaterialTheme.colorScheme
     OutlinedPanel(Modifier.fillMaxWidth()) {
-        Column(Modifier.animateContentSize()) {
+        Column(Modifier.padding(top = 12.dp, bottom = 12.dp)) {
+            Text("资料", Modifier.padding(horizontal = 16.dp))
+            Text(
+                when (state.related) {
+                    null -> "正在整理"
+                    0 -> "本文约 ${lengthLabel(state.length)}，没有提到其他文章"
+                    else -> "本文约 ${lengthLabel(state.length)}，提到 ${state.related} 篇其他文章，由 AI 挑选要读的"
+                },
+                Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant
+            )
+            if (state.related != null && state.related > 0) {
+                ChoiceRow(Reach.entries.map { it to it.label }, reach, onReach)
+                Text(reach.hint, Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+            }
+        }
+    }
+}
+
+/** 模型挑了哪几篇、为什么。 */
+@Composable
+private fun PickedDocs(docs: List<Picked>, onDocument: (Picked) -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    var open by rememberSaveable { mutableStateOf(false) }
+    Surface(color = scheme.surfaceContainer, shape = MaterialTheme.shapes.medium) {
+        Column(Modifier.fillMaxWidth().animateContentSize()) {
             Row(
-                Modifier.fillMaxWidth().clickable(enabled = !related.isNullOrEmpty(), role = Role.Button) { open = !open }
-                    .heightIn(min = 56.dp).padding(horizontal = 16.dp, vertical = 8.dp),
+                Modifier.fillMaxWidth().clickable(role = Role.Button) { open = !open }.heightIn(min = 48.dp).padding(horizontal = 14.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(Modifier.weight(1f)) {
-                    Text("资料")
-                    Text(
-                        when {
-                            related == null -> "正在整理"
-                            related.isEmpty() -> "本文约 ${lengthLabel(state.length)}，没有提到其他文章"
-                            else -> "本文约 ${lengthLabel(state.length)}，相关文章 ${state.chosen.size} / ${related.size} 篇"
-                        },
-                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                if (!related.isNullOrEmpty()) Expander(open)
+                Text("AI 挑选了 ${docs.size} 篇相关文章", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant)
+                Expander(open)
             }
-            if (open) related.orEmpty().forEach { doc ->
-                RowDivider()
-                val chosen = doc.link in state.chosen
-                Row(
-                    Modifier.fillMaxWidth().toggleable(chosen, role = Role.Checkbox) { onChoose(doc.link, it) }
-                        .heightIn(min = 48.dp).padding(start = 16.dp, end = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Text(doc.title, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
-                    Text("${doc.count} 处", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Checkbox(chosen, onCheckedChange = null)
+            if (open) docs.forEach { doc ->
+                Column(Modifier.fillMaxWidth().clickable(role = Role.Button, onClickLabel = "打开") { onDocument(doc) }.padding(horizontal = 14.dp, vertical = 8.dp)) {
+                    Text(doc.title, style = MaterialTheme.typography.bodyMedium)
+                    Text(doc.reason, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
                 }
             }
         }
@@ -279,7 +288,7 @@ private fun Expander(open: Boolean) = Icon(
 internal fun lengthLabel(length: Int): String = if (length < 10_000) "$length 字" else "%.1f 万字".format(length / 10_000f)
 
 @Composable
-private fun AnalysisCard(item: Analysis, onCitation: (Citation) -> Unit, onRemove: () -> Unit, onAgain: () -> Unit) {
+private fun AnalysisCard(item: Analysis, actions: AnalysisActions, onRemove: () -> Unit, onAgain: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
     val context = LocalContext.current
     OutlinedPanel(Modifier.fillMaxWidth()) {
@@ -295,7 +304,8 @@ private fun AnalysisCard(item: Analysis, onCitation: (Citation) -> Unit, onRemov
             Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(checkSummary(item), style = MaterialTheme.typography.bodySmall, color = scheme.primary)
                 if (item.sections.isEmpty()) Text("这次的结论都没有通过核对，可以重新分析，或调高思考强度。", style = MaterialTheme.typography.bodyMedium)
-                Sections(item.sections, onCitation)
+                Sections(item.sections, actions.onCitation)
+                if (item.picked.isNotEmpty()) PickedDocs(item.picked, actions.onDocument)
                 if (item.rejected.isNotEmpty()) Rejected(item.rejected)
                 item.note?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant) }
                 HorizontalDivider(color = scheme.outlineVariant)

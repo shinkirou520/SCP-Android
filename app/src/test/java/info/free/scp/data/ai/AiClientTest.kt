@@ -53,8 +53,10 @@ class AiClientTest {
         pool.shutdownNow()
     }
 
-    private fun config(provider: AiProvider, model: String) =
-        AiConfig(provider, AiProvider.entries.associateWith { AiAccess("secret-key-1234", host, model) })
+    private fun config(provider: AiProvider, model: String, info: ModelInfo? = null) =
+        AiConfig(provider, AiProvider.entries.associateWith { AiAccess("secret-key-1234", host, model, info) })
+
+    private fun levels(model: String, vararg levels: String) = ModelInfo(model, style = ThinkingStyle.LEVELS, levels = levels.toList())
 
     private fun sse(vararg events: String) = events.joinToString("") { "data: $it\n\n" }
 
@@ -67,8 +69,8 @@ class AiClientTest {
             """{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":7}}""", """{"type":"message_stop"}"""
         )
         val partial = ArrayList<String>()
-        val reply = client.complete(config(AiProvider.ANTHROPIC, "claude-opus-5-6"), Effort.XHIGH, prompt) { partial += it }
-        assertEquals(AiReply("你好", AiUsage(105, 7, 90), Effort.XHIGH, false), reply)
+        val reply = client.complete(config(AiProvider.ANTHROPIC, "claude-opus-5-6"), "xhigh", prompt) { partial += it }
+        assertEquals(AiReply("你好", AiUsage(105, 7, 90), "xhigh", false), reply)
         assertEquals("你", partial.first())
         val request = seen.single()
         assertEquals("/v1/messages", request.path)
@@ -86,15 +88,25 @@ class AiClientTest {
 
     @Test fun olderClaudeUsesBudget() = runBlocking {
         replies += 200 to sse("""{"type":"content_block_delta","delta":{"type":"text_delta","text":"好"}}""")
-        client.complete(config(AiProvider.ANTHROPIC, "claude-haiku-4-5"), Effort.HIGH, prompt)
-        assertEquals("16384", seen.single().body["thinking"]!!.jsonObject["budget_tokens"]!!.jsonPrimitive.content)
-        assertFalse("output_config" in seen.single().body)
+        val info = ModelInfo("old", maxOutput = 20_000, style = ThinkingStyle.BUDGET, levels = listOf("low", "medium", "high"))
+        client.complete(config(AiProvider.ANTHROPIC, "old", info), Effort.MEDIUM, prompt)
+        val body = seen.single().body
+        assertEquals("8192", body["thinking"]!!.jsonObject["budget_tokens"]!!.jsonPrimitive.content)
+        assertEquals("20000", body["max_tokens"]!!.jsonPrimitive.content)
+        assertFalse("output_config" in body)
     }
 
-    @Test fun officialHostEnablesFallback() {
-        val request = AiProtocol.request(AiProvider.ANTHROPIC, AiAccess("k", AiProvider.ANTHROPIC.host, "claude-opus-5-6"), prompt, Effort.LOW)
-        assertEquals("server-side-fallback-2026-07-01", request.header("anthropic-beta"))
-        assertNull(AiProtocol.request(AiProvider.ANTHROPIC, AiAccess("k", AiProvider.ANTHROPIC.host, "claude-haiku-5-5"), prompt, Effort.LOW).header("anthropic-beta"))
+    @Test fun modelsWithoutThinkingGetNoParameters() = runBlocking {
+        replies += 200 to sse("""{"choices":[{"delta":{"content":"好"}}]}""")
+        val reply = client.complete(config(AiProvider.OPENAI, "plain", ModelInfo("plain", style = ThinkingStyle.FIXED)), Effort.HIGH, prompt)
+        assertNull(reply.effort)
+        assertFalse("reasoning_effort" in seen.single().body)
+    }
+
+    @Test fun fallbackIsRequestedWithItsBetaHeader() {
+        val access = AiAccess("k", AiProvider.ANTHROPIC.host, "any")
+        assertEquals("server-side-fallback-2026-07-01", AiProtocol.request(AiProvider.ANTHROPIC, access, prompt, null, fallback = true).header("anthropic-beta"))
+        assertNull(AiProtocol.request(AiProvider.ANTHROPIC, access, prompt, null).header("anthropic-beta"))
     }
 
     @Test fun openAi() = runBlocking {
@@ -117,7 +129,7 @@ class AiClientTest {
             """{"candidates":[{"content":{"parts":[{"text":"思考","thought":true},{"text":"你好"}]}}]}""",
             """{"candidates":[{"content":{"parts":[{"text":"。"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":30,"candidatesTokenCount":4,"thoughtsTokenCount":6}}"""
         )
-        val reply = client.complete(config(AiProvider.GEMINI, "gemini-helium"), Effort.MAX, prompt)
+        val reply = client.complete(config(AiProvider.GEMINI, "gemini-helium", levels("gemini-helium", "low", "high", "xhigh")), "max", prompt)
         assertEquals("你好。", reply.text)
         assertEquals(AiUsage(30, 10, 0), reply.usage)
         val request = seen.single()
@@ -134,9 +146,93 @@ class AiClientTest {
         replies += 200 to good
         replies += 200 to good
         val config = config(AiProvider.OPENAI, "steps-${server.address.port}")
-        assertEquals(Effort.XHIGH, client.complete(config, Effort.MAX, prompt).effort)
-        assertEquals(Effort.XHIGH, client.complete(config, Effort.MAX, prompt).effort)
-        assertEquals("第二次直接用已知可行的档位", listOf("max", "xhigh", "xhigh"), seen.map { it.body["reasoning_effort"]!!.jsonPrimitive.content })
+        assertEquals("xhigh", client.complete(config, "max", prompt).effort)
+        assertEquals("xhigh", client.complete(config, "max", prompt).effort)
+        assertEquals("第二次直接用已知可行的档位", listOf("max", "xhigh", "xhigh"), efforts())
+    }
+
+    private fun efforts() = seen.mapNotNull { it.body["reasoning_effort"]?.jsonPrimitive?.content }
+
+    /* ---------- 查询模型和思考档位 ---------- */
+
+    @Test fun anthropicDescribesItsModels() = runBlocking {
+        fun on(value: Boolean) = """{"supported":$value}"""
+        replies += 200 to """{"data":[
+            {"id":"new","display_name":"New","max_tokens":128000,"lifecycle":"active","capabilities":{
+              "effort":{"supported":true,"low":${on(true)},"medium":${on(true)},"high":${on(true)},"max":${on(true)},"xhigh":null},
+              "thinking":{"supported":true,"types":{"adaptive":${on(true)},"enabled":${on(false)}}}}},
+            {"id":"old","display_name":"Old","max_tokens":64000,"lifecycle":"deprecated","capabilities":{
+              "effort":{"supported":false,"low":${on(false)}},"thinking":{"supported":true,"types":{"adaptive":${on(false)},"enabled":${on(true)}}}}},
+            {"id":"plain","capabilities":{"effort":{"supported":false},"thinking":{"supported":false,"types":{}}}}]}"""
+        val models = client.models(config(AiProvider.ANTHROPIC, ""))
+        assertEquals(ModelInfo("new", "New", 128_000, false, ThinkingStyle.LEVELS, listOf("low", "medium", "high", "max")), models[0])
+        assertEquals(ThinkingStyle.BUDGET, models[1].style)
+        assertTrue(models[1].retiring)
+        assertEquals(ThinkingStyle.FIXED, models[2].style)
+        assertEquals("说明齐全时不再发请求", models[0], client.inspect(config(AiProvider.ANTHROPIC, "new", models[0])))
+        assertEquals(1, seen.size)
+    }
+
+    @Test fun probesOpenAiLevels() = runBlocking {
+        replies += 200 to """{"data":[{"id":"older","created":1},{"id":"m-1","created":2,"shutdown_date":null}]}"""
+        replies += 400 to """{"error":{"message":"Invalid value: 'unknown'. Supported values are: 'none', 'low', 'high', and 'ultra'.","param":"reasoning_effort"}}"""
+        replies += 200 to "" // ultra
+        replies += 400 to """{"error":{"message":"Could not finish the message because max_tokens or model output limit was reached."}}""" // high
+        replies += 200 to "" // low
+        replies += 400 to """{"error":{"message":"reasoning_effort does not support this value"}}""" // none
+        val info = client.inspect(config(AiProvider.OPENAI, "m-1"))
+        assertEquals("服务商新增的写法也能认出来", listOf("low", "high", "ultra"), info.levels)
+        assertEquals(listOf("unknown", "ultra", "high", "low", "none"), efforts())
+        assertTrue("试探要限制输出", seen.drop(1).all { it.body["max_tokens"]!!.jsonPrimitive.content == "16" })
+    }
+
+    @Test fun usesTheListInTheErrorWhenItNamesTheModel() = runBlocking {
+        replies += 200 to """{"data":[]}"""
+        replies += 400 to """{"error":{"message":"Invalid value for reasoning_effort"}}"""
+        replies += 400 to """{"error":{"message":"Unsupported value: 'max' is not supported with the 'm-2' model for reasoning_effort. Supported values are: 'medium', 'low', and 'high'."}}"""
+        assertEquals(levels("m-2", "low", "medium", "high"), client.inspect(config(AiProvider.OPENAI, "m-2")))
+    }
+
+    @Test fun admitsWhenTheServiceDoesNotValidate() = runBlocking {
+        replies += 404 to "{}"
+        replies += 200 to ""
+        assertEquals(ThinkingStyle.UNCHECKED, client.inspect(config(AiProvider.OPENAI, "m-3")).style)
+    }
+
+    @Test fun probesGeminiLevels() = runBlocking {
+        val refused = 400 to """{"error":{"message":"Thinking level is not supported for this model."}}"""
+        val list = 200 to """{"models":[{"name":"models/g","displayName":"G","outputTokenLimit":65536,"thinking":true,"supportedGenerationMethods":["generateContent"]},
+            {"name":"models/plain","supportedGenerationMethods":["generateContent"]}]}"""
+        replies += list
+        replies += refused
+        repeat(3) { replies += 200 to "" }
+        replies += refused
+        assertEquals(ModelInfo("g", "G", 65_536, false, ThinkingStyle.LEVELS, listOf("low", "medium", "high")), client.inspect(config(AiProvider.GEMINI, "g")))
+        assertEquals("XHIGH", seen[1].body["generationConfig"]!!.jsonObject["thinkingConfig"]!!.jsonObject["thinkingLevel"]!!.jsonPrimitive.content)
+        replies += list
+        repeat(5) { replies += refused }
+        assertEquals("一档都不认的思考模型改用 token 数", ThinkingStyle.BUDGET, client.inspect(config(AiProvider.GEMINI, "g")).style)
+        replies += list
+        assertEquals(ThinkingStyle.FIXED, client.inspect(config(AiProvider.GEMINI, "plain")).style)
+    }
+
+    @Test fun probingStopsOnRealProblems() = runBlocking {
+        replies += 200 to """{"data":[]}"""
+        replies += 401 to "{}"
+        try {
+            client.inspect(config(AiProvider.OPENAI, "m-4"))
+            fail("密钥无效时不能当成不支持")
+        } catch (expected: AiException) {
+            assertTrue(expected.message!!.startsWith("密钥无效"))
+        }
+    }
+
+    @Test fun picksTheNearestLevel() {
+        assertEquals("high", Effort.nearest(listOf("low", "high"), "max"))
+        assertEquals("low", Effort.nearest(listOf("low", "high"), "medium"))
+        assertEquals("medium", Effort.nearest(listOf("medium", "high"), "low"))
+        assertNull(Effort.nearest(emptyList(), "low"))
+        assertEquals("ultra", Effort.label("ultra"))
     }
 
     private fun failure(provider: AiProvider = AiProvider.OPENAI): String = runBlocking {
@@ -180,9 +276,16 @@ class AiClientTest {
 
     @Test fun listsModels() = runBlocking {
         replies += 200 to """{"models":[{"name":"models/gemini-helium","supportedGenerationMethods":["generateContent"]},{"name":"models/gemini-embedding-2","supportedGenerationMethods":["embedContent"]}]}"""
-        assertEquals(listOf("gemini-helium"), client.models(config(AiProvider.GEMINI, "")))
+        assertEquals(listOf("gemini-helium"), client.models(config(AiProvider.GEMINI, "")).map { it.id })
         replies += 200 to """{"data":[{"id":"gpt-6-luna"},{"id":"whisper-1"}]}"""
-        assertEquals(listOf("gpt-6-luna"), client.models(config(AiProvider.OPENAI, "")))
+        assertEquals(listOf("gpt-6-luna"), client.models(config(AiProvider.OPENAI, "")).map { it.id })
+        // OpenRouter 的写法
+        replies += 200 to """{"data":[{"id":"x/a","name":"A","architecture":{"output_modalities":["text"]},"supported_parameters":["reasoning"],"reasoning":{"supported_efforts":["high","low"]}},
+            {"id":"x/b","architecture":{"output_modalities":["text","image"]},"supported_parameters":["seed"]},{"id":"x/c","architecture":{"output_modalities":["image"]}}]}"""
+        val routed = client.models(config(AiProvider.OPENAI, ""))
+        assertEquals(listOf("x/a", "x/b"), routed.map { it.id })
+        assertEquals(listOf("low", "high"), routed[0].levels)
+        assertEquals(ThinkingStyle.FIXED, routed[1].style)
     }
 
     @Test fun cancellingClosesTheConnection() = runBlocking {

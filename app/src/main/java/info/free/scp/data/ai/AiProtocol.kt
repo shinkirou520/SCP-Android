@@ -11,6 +11,7 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
@@ -46,12 +47,17 @@ internal object AiProtocol {
     private const val ANTHROPIC_VERSION = "2026-10-21"
     private val jsonType = "application/json".toMediaType()
 
-    fun request(provider: AiProvider, access: AiAccess, prompt: AiPrompt, effort: Effort?): Request {
-        val official = access.host == provider.host
+    /**
+     * [fallback]：恐怖、武器等题材可能被安全分类器误拦，Anthropic 官方接口可以自动换一个模型回答。
+     * 列表里查不到哪些模型支持，先带上，被拒绝再去掉。[limit] 只在试探档位时用，限制输出长度。
+     */
+    fun request(
+        provider: AiProvider, access: AiAccess, prompt: AiPrompt, effort: String?, fallback: Boolean = false, limit: Int? = null
+    ): Request {
         val body = when (provider) {
-            AiProvider.ANTHROPIC -> anthropic(access.model, prompt, effort, official)
-            AiProvider.OPENAI -> openAi(access.model, prompt, effort, official)
-            AiProvider.GEMINI -> gemini(access.model, prompt, effort)
+            AiProvider.ANTHROPIC -> anthropic(access, prompt, effort, fallback, limit)
+            AiProvider.OPENAI -> openAi(access, prompt, effort, access.host == provider.host, limit)
+            AiProvider.GEMINI -> gemini(access, prompt, effort, limit)
         }
         val url = url(provider, access.host, when (provider) {
             AiProvider.ANTHROPIC -> "v1/messages"
@@ -59,7 +65,7 @@ internal object AiProtocol {
             AiProvider.GEMINI -> "v1beta/models/${access.model}:streamGenerateContent"
         }).newBuilder().apply { if (provider == AiProvider.GEMINI) addQueryParameter("alt", "sse") }.build()
         return authorized(provider, access, url)
-            .apply { if (official && refusalFallback(provider, access.model)) header("anthropic-beta", "server-side-fallback-2026-07-01") }
+            .apply { if (fallback) header("anthropic-beta", "server-side-fallback-2026-07-01") }
             .post(body.toString().toRequestBody(jsonType)).build()
     }
 
@@ -69,7 +75,7 @@ internal object AiProtocol {
             AiProvider.OPENAI -> "models"
             AiProvider.GEMINI -> "v1beta/models"
         }).newBuilder().apply {
-            if (provider == AiProvider.ANTHROPIC) addQueryParameter("limit", "100")
+            if (provider == AiProvider.ANTHROPIC) addQueryParameter("limit", "1000")
             if (provider == AiProvider.GEMINI) addQueryParameter("pageSize", "1000")
         }.build()
         return authorized(provider, access, url).build()
@@ -95,28 +101,25 @@ internal object AiProtocol {
 
     /* ---------- 请求 ---------- */
 
-    private val budgetModels = Regex("claude-(3|haiku-4|sonnet-4-5|sonnet-4-2|sonnet-4-0|opus-4-[012])")
-    private val fallbackModels = Regex("claude-(fable-5|opus-5|sonnet-5-[56])")
+    private const val DEFAULT_OUTPUT = 32_000
+    private const val MOST_OUTPUT = 64_000
 
-    /** 恐怖、武器等题材可能被安全分类器误拦，官方接口可以自动换一个模型回答。 */
-    private fun refusalFallback(provider: AiProvider, model: String) =
-        provider == AiProvider.ANTHROPIC && fallbackModels.containsMatchIn(model)
-
-    private fun anthropic(model: String, prompt: AiPrompt, effort: Effort?, official: Boolean) = buildJsonObject {
-        put("model", model)
-        put("max_tokens", if (budgetModels.containsMatchIn(model)) 32_000 else 64_000)
+    private fun anthropic(access: AiAccess, prompt: AiPrompt, effort: String?, fallback: Boolean, limit: Int?) = buildJsonObject {
+        val output = limit ?: (access.info?.maxOutput ?: DEFAULT_OUTPUT).coerceAtMost(MOST_OUTPUT)
+        put("model", access.model)
+        put("max_tokens", output)
         put("stream", true)
         put("system", prompt.system)
         if (effort != null) {
-            if (budgetModels.containsMatchIn(model)) putJsonObject("thinking") {
+            if (access.info?.style == ThinkingStyle.BUDGET) putJsonObject("thinking") {
                 put("type", "enabled")
-                put("budget_tokens", budget(effort))
+                put("budget_tokens", budget(effort).coerceAtMost(output / 2))
             } else {
                 putJsonObject("thinking") { put("type", "adaptive") }
-                putJsonObject("output_config") { put("effort", effort.wire) }
+                putJsonObject("output_config") { put("effort", effort) }
             }
         }
-        if (official && refusalFallback(AiProvider.ANTHROPIC, model)) put("fallbacks", "default")
+        if (fallback) put("fallbacks", "default")
         putJsonArray("messages") {
             dialogue(prompt).forEachIndexed { index, (role, text) ->
                 addJsonObject {
@@ -137,12 +140,13 @@ internal object AiProtocol {
         }
     }
 
-    private fun openAi(model: String, prompt: AiPrompt, effort: Effort?, official: Boolean) = buildJsonObject {
-        put("model", model)
+    private fun openAi(access: AiAccess, prompt: AiPrompt, effort: String?, official: Boolean, limit: Int?) = buildJsonObject {
+        put("model", access.model)
         put("stream", true)
         putJsonObject("stream_options") { put("include_usage", true) }
         if (official) put("store", false) // 兼容服务不一定认识这个字段
-        if (effort != null) put("reasoning_effort", effort.wire)
+        if (limit != null) put(if (official) "max_completion_tokens" else "max_tokens", limit)
+        if (effort != null) put("reasoning_effort", effort)
         putJsonArray("messages") {
             addJsonObject {
                 put("role", "system")
@@ -157,7 +161,7 @@ internal object AiProtocol {
         }
     }
 
-    private fun gemini(model: String, prompt: AiPrompt, effort: Effort?) = buildJsonObject {
+    private fun gemini(access: AiAccess, prompt: AiPrompt, effort: String?, limit: Int?) = buildJsonObject {
         putJsonObject("systemInstruction") { parts(prompt.system) }
         putJsonArray("contents") {
             dialogue(prompt).forEachIndexed { index, (role, text) ->
@@ -167,11 +171,11 @@ internal object AiProtocol {
                 }
             }
         }
-        if (effort != null) putJsonObject("generationConfig") {
-            putJsonObject("thinkingConfig") {
-                // 2.5 系列只认 token 数，3 系列起用档位，最高一档是 XHIGH
-                if (model.startsWith("gemini-2.5")) put("thinkingBudget", budget(effort).coerceAtMost(24_576))
-                else put("thinkingLevel", effort.coerceAtMost(Effort.XHIGH).name)
+        if (effort != null || limit != null) putJsonObject("generationConfig") {
+            if (limit != null) put("maxOutputTokens", limit)
+            if (effort != null) putJsonObject("thinkingConfig") {
+                if (access.info?.style == ThinkingStyle.BUDGET) put("thinkingBudget", budget(effort))
+                else put("thinkingLevel", effort.uppercase())
             }
         }
     }
@@ -180,23 +184,46 @@ internal object AiProtocol {
         texts.forEach { text -> addJsonObject { put("text", text) } }
     }
 
-    private fun budget(effort: Effort) = when (effort) {
-        Effort.LOW -> 2_048
-        Effort.MEDIUM -> 8_192
-        Effort.HIGH -> 16_384
-        Effort.XHIGH -> 24_576
-        Effort.MAX -> 30_000
+    /** 只认 token 数的模型用这三档换算。 */
+    private val budgetLevels = listOf(Effort.LOW, Effort.MEDIUM, Effort.HIGH)
+
+    private fun budget(effort: String) = when {
+        Effort.rank(effort) <= Effort.rank(Effort.LOW) -> 2_048
+        effort == Effort.MEDIUM -> 8_192
+        else -> 24_576
     }
 
     private fun dialogue(prompt: AiPrompt): List<Pair<String, String>> =
         prompt.history.flatMap { listOf("user" to it.question, "assistant" to it.answer) } + ("user" to prompt.question)
 
-    /** 从要求的档位往下试，最后一档是不带思考参数。 */
-    fun ladder(effort: Effort): List<Effort?> = when (effort) {
-        Effort.MAX -> listOf(Effort.MAX, Effort.XHIGH, Effort.HIGH, null)
-        Effort.XHIGH -> listOf(Effort.XHIGH, Effort.HIGH, null)
-        else -> listOf(effort, null)
+    /** 查到的档位也可能过时，被拒绝就从 [effort] 往下试，最后一档是不带思考参数。 */
+    fun ladder(effort: String?, info: ModelInfo?): List<String?> {
+        if (effort == null) return listOf(null)
+        val levels = info?.levels?.ifEmpty { null } ?: Effort.order.drop(2)
+        return listOf(effort) + levels.filter { Effort.rank(it) < Effort.rank(effort) }.asReversed() + null
     }
+
+    /* ---------- 思考档位 ---------- */
+
+    /** 协议里有过的写法。具体模型支持哪些，要逐个试过才知道。 */
+    fun candidates(provider: AiProvider): List<String> = when (provider) {
+        AiProvider.ANTHROPIC -> Effort.order.drop(2)
+        AiProvider.OPENAI -> Effort.order
+        AiProvider.GEMINI -> Effort.order.drop(1).dropLast(1)
+    }
+
+    private val supportedList = Regex("supported (?:values|efforts|levels)[^:'\"`]*:?(.*)", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+    private val quotedWord = Regex("['\"`]([a-z_]{2,16})['\"`]")
+
+    /** 报错里列出的可用档位，如 `Supported values are: 'low', 'medium', and 'high'.` */
+    fun listed(body: String): List<String> {
+        val message = parse(body)?.let(::errorMessage) ?: return emptyList()
+        val list = supportedList.find(message)?.groupValues?.get(1) ?: return emptyList()
+        return quotedWord.findAll(list).map { it.groupValues[1] }.toList()
+    }
+
+    /** 输出上限设得很小，因此没写完就结束；说明参数本身是被接受的。 */
+    fun hitsLimit(status: Int, body: String) = status == 400 && Regex("max_tokens|max_completion_tokens|output limit").containsMatchIn(body)
 
     private val effortWords = Regex("effort|thinking|reasoning|budget", RegexOption.IGNORE_CASE)
 
@@ -271,15 +298,62 @@ internal object AiProtocol {
 
     private const val REFUSED = "模型拒绝回答这篇内容，可以换个问法，或在设置里换一个模型"
 
+    // 列表不标明用途时，只能按名字排除不是聊天用的
     private val otherModels = Regex("embed|whisper|tts|image|audio|dall|moderation|realtime|transcribe|sora|live|veo|imagen|babbage|davinci", RegexOption.IGNORE_CASE)
 
-    fun models(provider: AiProvider, body: String): List<String> {
+    /** 可用的模型，新的在前。接口说明了思考强度的一并带上。 */
+    fun models(provider: AiProvider, body: String): List<ModelInfo> {
         val root = parse(body).obj ?: return emptyList()
-        return if (provider == AiProvider.GEMINI) (root["models"] as? JsonArray).orEmpty().mapNotNull { it.obj }
-            .filter { model -> (model["supportedGenerationMethods"] as? JsonArray)?.any { it.text == "generateContent" } != false }
-            .mapNotNull { it["name"].text?.removePrefix("models/") }.filterNot(otherModels::containsMatchIn)
-        else (root["data"] as? JsonArray).orEmpty().mapNotNull { it.obj?.get("id").text }.filterNot(otherModels::containsMatchIn)
+        val entries = (root[if (provider == AiProvider.GEMINI) "models" else "data"] as? JsonArray).orEmpty().mapNotNull { it.obj }
+        return when (provider) {
+            AiProvider.ANTHROPIC -> entries.mapNotNull(::anthropicModel)
+            AiProvider.OPENAI -> entries.sortedByDescending { it["created"].long }.mapNotNull(::openAiModel)
+            AiProvider.GEMINI -> entries.mapNotNull(::geminiModel)
+        }.distinctBy { it.id }
     }
+
+    private fun anthropicModel(model: JsonObject): ModelInfo? {
+        val id = model["id"].text ?: return null
+        val known = ModelInfo(id, model["display_name"].text ?: id, model["max_tokens"].int.takeIf { it > 0 },
+            retiring = model["lifecycle"].text == "deprecated")
+        val abilities = model["capabilities"].obj ?: return known
+        val effort = abilities["effort"].obj
+        val levels = Effort.sorted(effort.orEmpty().keys.filter { effort?.get(it).supported })
+        val types = abilities["thinking"].obj?.get("types").obj
+        return when {
+            types?.get("adaptive").supported && levels.isNotEmpty() -> known.copy(style = ThinkingStyle.LEVELS, levels = levels)
+            types?.get("enabled").supported -> known.copy(style = ThinkingStyle.BUDGET, levels = budgetLevels)
+            else -> known.copy(style = ThinkingStyle.FIXED)
+        }
+    }
+
+    /** 官方只给名字；OpenRouter 一类的服务会多给几项，用得上就用。 */
+    private fun openAiModel(model: JsonObject): ModelInfo? {
+        val id = model["id"].text ?: return null
+        val outputs = model["architecture"].obj?.get("output_modalities") as? JsonArray
+        if (if (outputs != null) outputs.none { it.text == "text" } else otherModels.containsMatchIn(id)) return null
+        val known = ModelInfo(id, model["name"].text ?: id, retiring = model["shutdown_date"].text != null || model["expiration_date"].text != null)
+        val levels = (model["reasoning"].obj?.get("supported_efforts") as? JsonArray).orEmpty().mapNotNull { it.text }
+        val parameters = (model["supported_parameters"] as? JsonArray)?.mapNotNull { it.text }
+        return when {
+            levels.isNotEmpty() -> known.copy(style = ThinkingStyle.LEVELS, levels = Effort.sorted(levels))
+            parameters != null && parameters.none { "reasoning" in it } -> known.copy(style = ThinkingStyle.FIXED)
+            else -> known
+        }
+    }
+
+    private fun geminiModel(model: JsonObject): ModelInfo? {
+        val id = model["name"].text?.removePrefix("models/") ?: return null
+        val methods = model["supportedGenerationMethods"] as? JsonArray
+        if (methods?.none { it.text == "generateContent" } == true || otherModels.containsMatchIn(id)) return null
+        val known = ModelInfo(id, model["displayName"].text ?: id, model["outputTokenLimit"].int.takeIf { it > 0 })
+        // 只说明能不能思考，不说明有哪些档位
+        return if ((model["thinking"] as? JsonPrimitive)?.booleanOrNull == true) known else known.copy(style = ThinkingStyle.FIXED)
+    }
+
+    /** 一档都不接受的模型：Gemini 较早的思考模型只认 token 数，其余当作不能调节。 */
+    fun withoutLevels(provider: AiProvider, info: ModelInfo): ModelInfo =
+        if (provider == AiProvider.GEMINI) info.copy(style = ThinkingStyle.BUDGET, levels = budgetLevels) else info.copy(style = ThinkingStyle.FIXED)
 
     fun failure(status: Int, body: String, key: String): String {
         val reason = when (status) {
@@ -310,5 +384,7 @@ internal object AiProtocol {
 
     private val JsonElement?.obj: JsonObject? get() = this as? JsonObject
     private val JsonElement?.text: String? get() = (this as? JsonPrimitive)?.contentOrNull
+    private val JsonElement?.supported: Boolean get() = (obj?.get("supported") as? JsonPrimitive)?.booleanOrNull == true
+    private val JsonElement?.long: Long get() = (this as? JsonPrimitive)?.longOrNull ?: 0
     private val JsonElement?.int: Int get() = (this as? JsonPrimitive)?.intOrNull ?: 0
 }

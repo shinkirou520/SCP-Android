@@ -254,7 +254,7 @@ private fun SmartContent(query: String, state: SmartState, ready: Boolean, onAsk
     val result = state.result
     when {
         !ready -> MessageState(
-            "还没有设置 AI", message = "填写 Anthropic、OpenAI 或 Gemini 的 API 密钥后，可以用一句话描述想找的文章。",
+            "还没有设置 AI", message = "填写 Anthropic、OpenAI 或 Gemini 的 API 密钥并选好模型后，可以用一句话描述想找的文章。",
             icon = Icons.Outlined.AutoAwesome, action = "去设置", onAction = { navigator.push(Route.AiSettings) }
         )
         state.failure != null -> MessageState(

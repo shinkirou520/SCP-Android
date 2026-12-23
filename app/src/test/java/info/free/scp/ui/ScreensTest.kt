@@ -96,26 +96,36 @@ class ScreensTest {
         launch("tablet-night", "w800dp-h1280dp-night-xhdpi", ::tablet)
     }
 
-    /** 只有 SCP-CN-002 有离线正文，其余文档走“加载失败”。 */
+    /** 只有 SCP-CN-002 和它链接的 SCP-173 有离线正文，其余文档走“加载失败”。 */
     private fun seedArticle() {
         DetailDatabase.ready = true
         checkNotNull(DetailDatabase.getInstance()).openHelper.writableDatabase.execSQL(
-            "INSERT INTO scp_detail (link, detail, not_found, tags) VALUES ('/scp-cn-002', ?, 0, 'safe')", arrayOf(ARTICLE))
+            "INSERT INTO scp_detail (link, detail, not_found, tags) VALUES ('/scp-cn-002', ?, 0, 'safe'), ('/scp-173', ?, 0, 'euclid')",
+            arrayOf(ARTICLE, "<div id=\"page-content\"><p>雕像的收容记录。</p></div>"))
     }
 
     /** 冒充服务商的本地服务器，按提示词里的标记决定回什么。请求走的是应用真正的网络代码。 */
     private val service = HttpServer.create(InetSocketAddress("localhost", 0), 0).apply {
         createContext("/") { exchange ->
             val prompt = exchange.requestBody.readBytes().decodeToString()
+            fun answer(status: Int, body: String) {
+                val bytes = body.toByteArray()
+                exchange.sendResponseHeaders(status, bytes.size.toLong())
+                exchange.responseBody.use { it.write(bytes) }
+            }
+            if (exchange.requestURI.path == "/models") {
+                return@createContext answer(200, """{"data":[{"id":"demo-large","created":3},{"id":"demo-small","created":2},{"id":"demo-embedding","created":1}]}""")
+            }
+            if ("\"reasoning_effort\":\"unknown\"" in prompt) return@createContext answer(400, """{"error":{"message":"Unsupported value: 'reasoning_effort'
+                does not support 'unknown' with demo-large. Supported values are: 'low', 'medium', 'high', and 'xhigh'."}}""".replace(Regex("\\s+"), " "))
             val text = when {
                 "<待核对>" in prompt -> "1|支持\n2|支持\n3|支持\n4|不支持|原文没有写是谁做的\n5|支持"
                 "<标签表>" in prompt -> "标签：逆模因\n关键词：遗忘、记不住\n编号：SCP-055"
+                "提到它的原句" in prompt -> "1|文中直接链接到它，说明两者的关系"
                 "<候选>" in prompt -> "1|标签是逆模因，摘要提到没有人能记住它的样子\n2|标签和“看过就忘”相符\n3|同样属于逆模因，摘要里提到记忆消失"
                 else -> ANSWER
             }
-            val bytes = """data: {"choices":[{"delta":{"content":${JSONObject.quote(text)}}}],"usage":{"prompt_tokens":12840,"completion_tokens":932}}""".toByteArray()
-            exchange.sendResponseHeaders(200, bytes.size.toLong())
-            exchange.responseBody.use { it.write(bytes) }
+            answer(200, """data: {"choices":[{"delta":{"content":${JSONObject.quote(text)}}}],"usage":{"prompt_tokens":12840,"completion_tokens":932}}""")
         }
         start()
     }
@@ -134,6 +144,11 @@ class ScreensTest {
         tap(hasText("要点速览"))
         find(hasText("这段文字会让读到它的人相信自己无罪。"))
         find(hasText("4 条都找到了原文", substring = true))
+        rule.onAllNodes(hasText("AI 挑选了 1 篇相关文章")).onFirst().performScrollTo()
+        tap(hasText("AI 挑选了 1 篇相关文章"))
+        find(hasText("文中直接链接到它，说明两者的关系"))
+        shot("analysis-picked")
+        tap(hasText("AI 挑选了 1 篇相关文章"))
         rule.onAllNodes(hasText("2 条没有通过核对", substring = true)).onFirst().performScrollTo()
         tap(hasText("2 条没有通过核对", substring = true))
         find(hasText("引文在原文里找不到"))
@@ -207,6 +222,12 @@ class ScreensTest {
             find(hasText("还没有填写"))
             shot("ai-settings-empty")
             connectAi()
+            tap(hasText("还没有选择"))
+            find(hasText("demo-small"))
+            shot("ai-models")
+            assertTrue(rule.onAllNodes(hasText("demo-embedding")).fetchSemanticsNodes().isEmpty())
+            tap(hasText("demo-large"))
+            find(hasText("低、中、高、很高"))
             tap(hasText("测试"))
             find(hasText("连接正常", substring = true))
             shot("ai-settings")

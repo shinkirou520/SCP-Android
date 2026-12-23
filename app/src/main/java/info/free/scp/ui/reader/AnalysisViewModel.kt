@@ -7,17 +7,19 @@ import info.free.scp.ScpApplication
 import info.free.scp.data.ai.AiException
 import info.free.scp.data.ai.AiSettings
 import info.free.scp.data.ai.Analysis
+import info.free.scp.data.ai.AnalysisArticle
 import info.free.scp.data.ai.AnalysisStage
 import info.free.scp.data.ai.AnalysisStore
 import info.free.scp.data.ai.AnalysisTask
 import info.free.scp.data.ai.ArticleAnalyst
-import info.free.scp.data.ai.RelatedDoc
 import info.free.scp.data.ai.Section
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 
 /** 一个题目：显示的名字和真正发给模型的要求。 */
@@ -28,9 +30,8 @@ internal fun questionRequest(text: String) = AnalysisRequest(text.trim(), "回�
 
 @Immutable
 data class AnalysisUiState(
-    /** 还在整理时为 null。 */
-    val related: List<RelatedDoc>? = null,
-    val chosen: Set<String> = emptySet(),
+    /** 文中提到几篇别的文章；还在整理时为 null。 */
+    val related: Int? = null,
     val length: Int = 0,
     val items: List<Analysis> = emptyList(),
     val running: Running? = null,
@@ -40,9 +41,6 @@ data class AnalysisUiState(
     data class Running(val label: String, val stage: AnalysisStage, val sections: List<Section> = emptyList())
     data class Failure(val request: AnalysisRequest, val message: String)
 }
-
-/** 正在读的这一篇。 */
-data class AnalysisArticle(val link: String, val title: String, val html: String)
 
 class AnalysisViewModel internal constructor(
     private val analyst: ArticleAnalyst = ArticleAnalyst(),
@@ -59,21 +57,11 @@ class AnalysisViewModel internal constructor(
         if (prepared == article) return
         prepared = article
         viewModelScope.launch {
-            val related = analyst.related(article.link, article.html)
-            val length = analyst.documents(article.link, article.title, article.html, emptyList()).single().length
+            val related = analyst.related(article).count { !it.page }
+            val length = withContext(Dispatchers.Default) { analyst.length(article) }
             val saved = store.load(article.link)
-            mutableState.update { state ->
-                state.copy(
-                    related = related, length = length, items = saved.ifEmpty { state.items },
-                    chosen = related.take(AiSettings.state.value.linkedDocs).map { it.link }.toSet()
-                )
-            }
+            mutableState.update { state -> state.copy(related = related, length = length, items = saved.ifEmpty { state.items }) }
         }
-    }
-
-    fun choose(link: String, chosen: Boolean) = mutableState.update { state ->
-        if (chosen && state.chosen.size >= ArticleAnalyst.MOST_LINKED) state
-        else state.copy(chosen = if (chosen) state.chosen + link else state.chosen - link)
     }
 
     fun ask(request: AnalysisRequest) {
@@ -81,14 +69,11 @@ class AnalysisViewModel internal constructor(
         if (work?.isActive == true) return
         val config = AiSettings.state.value
         mutableState.update {
-            it.copy(failure = null, running = AnalysisUiState.Running(request.label, AnalysisStage.READING))
+            it.copy(failure = null, running = AnalysisUiState.Running(request.label, AnalysisStage.PICKING))
         }
         work = viewModelScope.launch {
             try {
-                val chosen = state.value.related.orEmpty().filter { it.link in state.value.chosen }
-                val docs = analyst.documents(article.link, article.title, article.html, chosen)
-                val missing = chosen.filter { doc -> docs.none { it.link == doc.link } }.map { it.title }
-                val result = analyst.analyse(config, docs, request.label, request.text, state.value.items, missing) { stage, sections ->
+                val result = analyst.analyse(config, article, request.label, request.text, state.value.items) { stage, sections ->
                     mutableState.update { it.copy(running = it.running?.copy(stage = stage, sections = sections)) }
                 }
                 mutableState.update { it.copy(items = it.items + result) }
