@@ -127,7 +127,7 @@ internal fun ContentsSheet(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun StyleSheet(settings: UiSettings, showWidth: Boolean, onDismiss: () -> Unit) {
+internal fun StyleSheet(settings: UiSettings, showWidth: Boolean, original: Boolean, onOriginal: (Boolean) -> Unit, onDismiss: () -> Unit) {
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(),
@@ -135,6 +135,7 @@ internal fun StyleSheet(settings: UiSettings, showWidth: Boolean, onDismiss: () 
     ) {
         Column(Modifier.verticalScroll(rememberScrollState()).navigationBarsPadding().padding(bottom = 12.dp)) {
             Text("排版", Modifier.padding(horizontal = 24.dp), style = MaterialTheme.typography.titleLarge)
+            ChoiceRow(listOf(false to "统一样式", true to "原版样式"), original, onOriginal)
             ReaderStyleControls(settings, showWidth)
         }
     }
@@ -159,18 +160,23 @@ internal fun ReaderStyleControls(settings: UiSettings, showWidth: Boolean) {
         }
     }
     SwitchRow("衬线字体", "使用系统的宋体", style.serif) { AppSettings.updateReader { copy(serif = it) } }
+    SwitchRow("保留作者的主题", "作者设计过外观的文章，默认用原版样式打开", style.authorTheme) { AppSettings.updateReader { copy(authorTheme = it) } }
     SwitchRow("默认转为繁体", "对之后打开的文档生效", style.traditional) { AppSettings.updateReader { copy(traditional = it) } }
 }
 
 @Composable
-internal fun ThemeSelector(current: ThemeMode, onSelect: (ThemeMode) -> Unit) {
+internal fun ThemeSelector(current: ThemeMode, onSelect: (ThemeMode) -> Unit) =
+    ChoiceRow(ThemeMode.entries.map { it to it.label }, current, onSelect)
+
+@Composable
+private fun <T> ChoiceRow(choices: List<Pair<T, String>>, current: T, onSelect: (T) -> Unit) {
     SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
-        ThemeMode.entries.forEachIndexed { index, mode ->
+        choices.forEachIndexed { index, (value, label) ->
             SegmentedButton(
-                selected = current == mode,
-                onClick = { onSelect(mode) },
-                shape = SegmentedButtonDefaults.itemShape(index, ThemeMode.entries.size)
-            ) { Text(mode.label) }
+                selected = current == value,
+                onClick = { onSelect(value) },
+                shape = SegmentedButtonDefaults.itemShape(index, choices.size)
+            ) { Text(label) }
         }
     }
 }

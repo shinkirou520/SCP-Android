@@ -64,6 +64,7 @@ import info.free.scp.ui.common.SkeletonRows
 import info.free.scp.ui.nav.LocalNavigator
 import info.free.scp.ui.nav.LocalTwoPane
 import info.free.scp.ui.nav.Route
+import info.free.scp.ui.theme.DayColors
 import info.free.scp.util.copyText
 import info.free.scp.util.normalizeLink
 import info.free.scp.util.openInBrowser
@@ -111,7 +112,9 @@ fun ReaderScreen(link: String, title: String) {
         val bottomInset = insets.calculateBottomPadding() + if (compact) ReaderBottomBarHeight else 0.dp
         val isWeb = state.content == ReaderContent.Web
 
-        val look = readerLook(MaterialTheme.colorScheme, settings.reader, night, topInset.value, bottomInset.value)
+        // 原版样式按日间配色排，夜间由 WebView 整页加深；这里再给深色就会重复
+        val look = if (state.original) readerLook(DayColors, settings.reader, false, topInset.value, bottomInset.value)
+        else readerLook(MaterialTheme.colorScheme, settings.reader, night, topInset.value, bottomInset.value)
         val currentLook by rememberUpdatedState(look)
 
         val web = remember { WebViewPool.obtain(context) }
@@ -119,17 +122,18 @@ fun ReaderScreen(link: String, title: String) {
         var pageReady by remember { mutableStateOf(false) }
         var webCanGoBack by remember { mutableStateOf(false) }
 
-        // 排版、繁简、内容变化才重新加载；颜色和字号走下面的 look 直接推给页面
-        LaunchedEffect(state.content, state.traditional) {
+        // 繁简、原版/统一样式、内容变化才重新加载；颜色和字号走下面的 look 直接推给页面
+        LaunchedEffect(state.content, state.traditional, state.original) {
             when (val content = state.content) {
                 is ReaderContent.Article -> {
                     pageReady = false
                     val composed = currentLook
-                    val frame = state.frame
+                    val shown = state
+                    val body = ArticleLoader.body(link, content.html, shown.traditional)
                     val html = withContext(Dispatchers.Default) {
-                        ReaderHtml.compose(content.html, frame, composed, state.traditional, model.position)
+                        ReaderHtml.compose(body, shown.frame, composed, shown.traditional, model.position, shown.author.takeIf { shown.original })
                     }
-                    web.showArticle(html, link)
+                    web.showArticle(html, link, darken = shown.original)
                 }
                 ReaderContent.Web -> {
                     pageReady = false
@@ -162,16 +166,28 @@ fun ReaderScreen(link: String, title: String) {
                 when (message.optString("t")) {
                     "ready" -> {
                         pageReady = true
+                        model.onShown()
                         barsPolicy.reset()
                         scroll.barsVisible = true
                     }
                     "position" -> model.savePosition(
                         message.optDouble("fraction", 0.0).toFloat(), message.optString("anchor").replace("|", ""))
+                    "sizes" -> model.saveImageSizes(ImageSizes.parse(message.optJSONArray("list")))
                     "image" -> image = message.optString("src")
                     "tap" -> scroll.barsVisible = !scroll.barsVisible
                 }
             }
             onDispose { }
+        }
+
+        val setOriginal: (Boolean) -> Unit = { original ->
+            scope.launch { if (!model.setOriginal(original)) context.toast("没能取到原页面的样式，请检查网络") }
+        }
+        LaunchedEffect(model) {
+            model.themeFound.collect {
+                val chosen = snackbar.showSnackbar("作者为这篇设计了主题", "看原版", duration = SnackbarDuration.Long)
+                if (chosen == SnackbarResult.ActionPerformed) setOriginal(true)
+            }
         }
 
         val actions = ReaderActions(
@@ -304,7 +320,9 @@ fun ReaderScreen(link: String, title: String) {
                 onTop = { web.evaluateJavascript("Reader.top()", null) },
                 onDismiss = { sheet = ReaderSheet.NONE }
             )
-            ReaderSheet.STYLE -> StyleSheet(settings, showWidth = !compact, onDismiss = { sheet = ReaderSheet.NONE })
+            ReaderSheet.STYLE -> StyleSheet(
+                settings, showWidth = !compact, original = state.original, onOriginal = setOriginal, onDismiss = { sheet = ReaderSheet.NONE }
+            )
             ReaderSheet.BOXES -> BoxSheet(marks.boxId, onDismiss = { sheet = ReaderSheet.NONE }) { box ->
                 UserLibrary.like(link, state.title, box)
             }

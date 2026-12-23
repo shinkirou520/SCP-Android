@@ -11,7 +11,7 @@ import info.free.scp.data.discover.AndroidDiscoverDataSource
 import info.free.scp.data.discover.DiscoverRepository
 import info.free.scp.data.settings.AppSettings
 import info.free.scp.data.update.DataUpdates
-import info.free.scp.service.HttpManager
+import info.free.scp.service.MediaCache
 import info.free.scp.util.CrashLogHandler
 
 class ScpApplication : Application(), SingletonImageLoader.Factory {
@@ -24,7 +24,8 @@ class ScpApplication : Application(), SingletonImageLoader.Factory {
     }
 
     override fun newImageLoader(context: PlatformContext): ImageLoader = ImageLoader.Builder(context)
-        .components { add(OkHttpNetworkFetcherFactory(callFactory = { HttpManager.client })) }
+        .components { add(OkHttpNetworkFetcherFactory(callFactory = { MediaCache.client })) }
+        .diskCache(null) // 和阅读页共用 MediaCache，看过的图放大时不再下载
         .crossfade(true)
         .build()
 

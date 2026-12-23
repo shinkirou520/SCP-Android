@@ -69,9 +69,10 @@ class ReaderWebView(context: Context) : WebView(context) {
         }
     }
 
-    fun showArticle(html: String, link: String) {
+    /** [darken]：原版样式没有夜间配色，交给 WebView 自动加深。 */
+    fun showArticle(html: String, link: String, darken: Boolean = false) {
         webMode = false
-        setAlgorithmicDarkening(false)
+        setAlgorithmicDarkening(darken)
         settings.useWideViewPort = false
         val base = ReaderHtml.baseUrl(link)
         loadDataWithBaseURL(base, html, "text/html", "utf-8", base)
@@ -101,10 +102,13 @@ class ReaderWebView(context: Context) : WebView(context) {
     private inner class Client : WebViewClient() {
         override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
             val path = request.url.path ?: return null
-            if (request.url.host != SITE_HOST || !path.startsWith(ReaderHtml.ASSET_PATH)) return null
-            val name = path.removePrefix(ReaderHtml.ASSET_PATH)
+            if (request.url.host == SITE_HOST && path.startsWith(ReaderHtml.ASSET_PATH)) return asset(path.removePrefix(ReaderHtml.ASSET_PATH))
+            return if (webMode || request.isForMainFrame) null else ReaderResources.open(request)
+        }
+
+        private fun asset(name: String): WebResourceResponse? {
             val type = when (name) {
-                "reader.css" -> "text/css"
+                "frame.css", "reader.css" -> "text/css"
                 "reader.js" -> "text/javascript"
                 else -> return null
             }

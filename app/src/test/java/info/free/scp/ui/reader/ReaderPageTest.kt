@@ -1,12 +1,16 @@
 package info.free.scp.ui.reader
 
 import info.free.scp.MainActivity
+import info.free.scp.data.detail.AuthorStyle
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
 
+@RunWith(RobolectricTestRunner::class)
 class ReaderPageTest {
     private val site = "https://scp-wiki-cn.wikidot.com"
 
@@ -36,6 +40,48 @@ class ReaderPageTest {
         assertEquals("<a href=\"/国\" title=\"国\">國家</a> 開始",
             ReaderHtml.toTraditional("<a href=\"/国\" title=\"国\">国家</a> 开始"))
         assertEquals("a < b", ReaderHtml.toTraditional("a < b"))
+    }
+
+    private val look = ReaderLook(emptyMap(), night = false, serif = false)
+    private val frame = ReaderFrame("SCP-173 - 雕像", null, emptyList(), null, null)
+
+    @Test
+    fun onlyTheFirstPictureLoadsEagerlyAndKnownSizesAreReserved() {
+        val html = """<img src="https://x/avatar.php?a=1"><img src="a.png?x=1&amp;y=2" class="image"><img src="b.png"><img src="c.png" width="20">"""
+        assertEquals(
+            """<img decoding="async" loading="lazy" src="https://x/avatar.php?a=1">""" +
+                """<img decoding="async" data-r width="30" height="40" src="a.png?x=1&amp;y=2" class="image">""" +
+                """<img decoding="async" loading="lazy" src="b.png"><img decoding="async" loading="lazy" src="c.png" width="20">""",
+            ReaderHtml.images(html, mapOf("a.png?x=1&y=2" to (30 to 40)))
+        )
+    }
+
+    @Test
+    fun articleTextAndScriptsSurviveComposition() {
+        val body = "<div id=\"page-content\"><p>正文 ██</p><script>author()</script></div>"
+        assertTrue(body in ReaderHtml.compose(ReaderHtml.prepare(body, false), frame, look, false))
+    }
+
+    @Test
+    fun originalStyleUsesTheAuthorsCssInsteadOfOurs() {
+        val author = AuthorStyle(listOf("#page-content{color:red}"))
+        val original = ReaderHtml.compose("<p>x</p>", frame, look, false, author = author)
+        assertTrue("<style>#page-content{color:red}</style>" in original)
+        assertTrue("id=\"main-content\"" in original)
+        assertFalse("reader.css" in original)
+        val unified = ReaderHtml.compose("<p>x</p>", frame, look, false)
+        assertTrue("reader.css" in unified)
+        assertFalse("main-content" in unified)
+    }
+
+    @Test
+    fun onlyPicturesFontsAndStylesGoThroughTheMediaCache() {
+        assertTrue(ReaderResources.wanted("https://x/a", "text/css,*/*;q=0.1"))
+        assertTrue(ReaderResources.wanted("https://x/a", "image/avif,image/webp,*/*"))
+        assertTrue(ReaderResources.wanted("https://x/a.woff2?v=1", "*/*"))
+        assertFalse(ReaderResources.wanted("https://x/a.js", "*/*"))
+        assertFalse(ReaderResources.wanted("https://x/page", "text/html"))
+        assertFalse(ReaderResources.wanted("data:image/png;base64,AA", "image/*"))
     }
 
     @Test

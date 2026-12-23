@@ -88,6 +88,7 @@ android {
                 maxParallelForks = Math.max(1, Runtime.runtime.availableProcessors().intdiv(2))
                 // -Pscreenshots 时把 ScreensTest 的截图写到 build/screenshots
                 systemProperty 'roborazzi.test.record', providers.gradleProperty('screenshots').isPresent()
+                systemProperty 'reader.samples', providers.gradleProperty('readerSamples').getOrElse('')
             }
         }
     }

@@ -2,6 +2,8 @@
 (function () {
   'use strict';
   var root = document.documentElement;
+  /* 原版样式下只做交互，不改结构：作者的选择器要照原样匹配 */
+  var original = root.classList.contains('original');
   var send = function (message) {
     if (window.scpReader) window.scpReader.postMessage(JSON.stringify(message));
   };
@@ -18,6 +20,7 @@
     if (!folded || !unfolded) return;
     folded.style.display = open ? 'none' : 'block';
     unfolded.style.display = open ? 'block' : 'none';
+    if (open) wake(unfolded);
   }
   function isOpen(block) {
     var unfolded = directChild(block, 'collapsible-block-unfolded');
@@ -27,13 +30,33 @@
     var nav = directChild(set, 'yui-nav'), content = directChild(set, 'yui-content');
     if (!nav || !content) return;
     $$(':scope > li', nav).forEach(function (li, i) { li.classList.toggle('selected', i === index); });
-    Array.prototype.forEach.call(content.children, function (panel, i) { panel.style.display = i === index ? 'block' : 'none'; });
+    Array.prototype.forEach.call(content.children, function (panel, i) {
+      panel.style.display = i === index ? 'block' : 'none';
+      if (i === index) wake(panel);
+    });
     var chosen = nav.children[index];
-    if (chosen) nav.scrollLeft = chosen.offsetLeft - nav.offsetLeft - 24;
+    if (chosen && chosen.offsetParent) nav.scrollLeft = chosen.offsetLeft - nav.offsetLeft - 24;
   }
+  /* 收起的折叠块和没选中的标签页先标上 r-wait，打开时才整理；长文大半内容都在里面 */
+  function defer(scope) {
+    $$('.collapsible-block-unfolded, .yui-content > div', scope).forEach(function (el) {
+      if (el.style.display === 'none' && !el.parentElement.closest('.r-wait')) el.classList.add('r-wait');
+    });
+  }
+  function wake(el) {
+    if (!el.classList.contains('r-wait')) return;
+    el.classList.remove('r-wait');
+    defer(el);
+    dress(el);
+    if (adapted) adapt(el);
+    inner(el);
+  }
+  function awake(el) { return !el.closest('.r-wait'); }
   /* 展开元素所在的折叠块和标签页，让它可见 */
-  function reveal(element) {
-    for (var node = element.parentElement; node && node !== document.body; node = node.parentElement) {
+  function reveal(element, keepLabel) {
+    /* 恢复位置时，停在折叠块的标题上不等于要展开它 */
+    var start = keepLabel && element.classList.contains('collapsible-block-folded') ? element.parentElement.parentElement : element.parentElement;
+    for (var node = start; node && node !== document.body; node = node.parentElement) {
       if (node.classList.contains('collapsible-block') && !isOpen(node)) setFold(node, true);
       var content = node.parentElement;
       if (content && content.classList.contains('yui-content')) {
@@ -89,10 +112,18 @@
   function adaptForNight() {
     if (adapted) return;
     adapted = true;
-    $$('[style], [bgcolor], [color]', document.body).forEach(function (el) {
-      if (el.closest('.r-head, .r-foot, .d-keep')) return;
+    adapt(document.body);
+  }
+  function adapt(scope) {
+    $$('[style], [bgcolor], [color]', scope).forEach(function (el) {
+      if (el.closest('.r-head, .r-foot, .d-keep, .r-wait')) return;
       var style = el.style;
-      if (/url\(/.test(style.backgroundImage) && !/hidden/.test(style.visibility)) { el.classList.add('d-keep'); return; }
+      if (/url\(/.test(style.backgroundImage) && !/hidden/.test(style.visibility)) {
+        el.classList.add('d-keep');
+        var under = rgba(style.backgroundColor);
+        if (!under || under[3] < .5) el.classList.add('d-lit');
+        return;
+      }
       mark(el, 'c', darkText(style.color || el.getAttribute('color')));
       mark(el, 'b', darkBack(style.backgroundColor || el.getAttribute('bgcolor')));
       if (/gradient/.test(style.backgroundImage)) {
@@ -100,7 +131,8 @@
       }
       var line = style.borderTopColor || style.borderLeftColor || style.borderBottomColor || style.borderRightColor;
       if (line) mark(el, 'l', darkLine(line));
-      if (style.textShadow) el.classList.add('d-s');
+      /* 透明文字全靠阴影显示（模糊字），阴影要换成浅色而不是去掉 */
+      if (style.textShadow) mark(el, 's', /transparent/.test(style.color) ? style.textShadow.replace(/rgba?\([^)]*\)|#[0-9a-f]{3,8}\b|\b[a-z]{3,}\b/gi, function (x) { return darkText(x) || x; }) : 'none');
       if (style.boxShadow && style.boxShadow !== 'none') el.classList.add('d-x');
     });
   }
@@ -133,7 +165,7 @@
       modal.remove();
       if (target.textContent.trim()) main().appendChild(block);
     });
-    $$('.collapsible-block-link').forEach(function (link) { if (!link.textContent.trim()) link.textContent = '更多信息'; });
+    $$('.collapsible-block-link').forEach(function (link) { if (!link.textContent.trim()) link.classList.add('r-nolabel'); else if (/^\s*[+＋\-–—▶►▼▷]/.test(link.textContent)) link.classList.add('r-signed'); });
     /* 跨站框架、返回按钮等功能框架在应用里没有意义；作者嵌入的 HTML 块给一个可用的高度 */
     $$('iframe').forEach(function (frame) {
       var src = frame.getAttribute('src') || '';
@@ -142,81 +174,335 @@
       if (!tall) frame.classList.add('r-block');
       frame.loading = 'lazy';
     });
+    if (original) return;
     var level = { dark: '#2f9e58', vlam: '#2b77c4', keneq: '#d9a400', ekhi: '#e07b1a', amida: '#c4342d', notice: '#2f9e58', caution: '#2b77c4', warning: '#d9a400', danger: '#e07b1a', critical: '#c4342d', '待观察': '#2f9e58', '需谨慎': '#2b77c4', '警告': '#d9a400', '危险': '#e07b1a', '危急': '#c4342d', '危殆': '#c4342d' };
     $$('.anom-bar .disrupt-class, .anom-bar .risk-class').forEach(function (box) {
       var text = box.querySelector('.class-text');
       var color = text && level[text.textContent.trim().toLowerCase()];
       if (color) { box.classList.add('r-lv'); box.style.setProperty('--lv', color); }
     });
-    $$('img', main()).forEach(function (img, i) { img.decoding = 'async'; if (i > 2) img.loading = 'lazy'; });
+  }
+
+  /* ---------- 识别 SCP 文档的常见结构，只加类名和外框，不动文字 ---------- */
+  var infoKey = /^(项目(编号|等级|分级|名称)|項目(編號|等級|分級|名稱)|(收容|扰动|擾動|风险|風險|威胁|威脅|保密|权限|許可|许可)(等级|等級|级别|級別|分级)|Item ?#?|Object Class)/i;
+  var leadKey = /^(特殊收容措施|收容措施|描述|說明|说明|附录|附錄|附件|补遗|補遺|事件|实验|實驗|测试|測試|访谈|訪談|采访|採訪|日志|日誌|历史|歷史|更新|前言|结语|結語|注|物品|文件|记录|記錄|发现|發現|背景|概述|摘要|回收)/;
+  var metaKey = /^(受访|受訪|采访者|採訪者|访谈者|訪談者|访谈对象|訪談對象|日期|时间|時間|地点|地點|前言|结语|結語|备注|備註|对象|對象|主持|参与|參與|输入|設置|设置|输出|輸入|輸出|结果|結果)/;
+  var markLine = /^[<＜〈\[【（(《].{0,24}(记录|記錄|日志|日誌|录音|錄音|录像|錄像|访谈|訪談|播放|开始|開始|结束|結束).{0,12}[>＞〉\]】）)》]$/;
+  /* 段首的加粗标签，如“描述：”；冒号可能在标签里，也可能在后面 */
+  function labelOf(p) {
+    var node = p.firstChild;
+    while (node && node.nodeType === 3 && !node.textContent.trim()) node = node.nextSibling;
+    if (!node || node.nodeName !== 'STRONG') return null;
+    var text = node.textContent.trim(), rest = '';
+    for (var next = node.nextSibling; next; next = next.nextSibling) rest += next.textContent;
+    rest = rest.trim();
+    var inside = /[:：]$/.test(text);
+    if (!text || (!inside && !/^[:：]/.test(rest))) return null;
+    return { el: node, text: text.replace(/\s*[:：]$/, ''), rest: rest.replace(/^[:：]\s*/, ''), inside: inside };
+  }
+  function wrap(nodes, name) {
+    var box = document.createElement('div');
+    box.className = name;
+    nodes[0].before(box);
+    /* 连同中间的空白一起移动，复制出来的文字和原文一样 */
+    for (var last = nodes[nodes.length - 1], node = nodes[0]; node;) {
+      var next = node === last ? null : node.nextSibling;
+      box.appendChild(node);
+      node = next;
+    }
+    return box;
+  }
+  function dress(scope) {
+    /* 开头连着的空段落只会留下一截空白 */
+    for (var lead = scope.firstElementChild; lead && /^(P|BR)$/.test(lead.tagName) && !lead.textContent.trim() && !lead.querySelector(':not(br)'); lead = lead.nextElementSibling) lead.classList.add('r-blank');
+    var labels = [], count = {};
+    $$('p', scope).filter(awake).forEach(function (p) {
+      var outside = 'td, .anom-bar, .licensebox, .content-panel, .scp-image-caption, .footnotes-footer';
+      var label = labelOf(p);
+      if (label && p.closest(outside)) return;
+      if (label) { label.p = p; labels.push(label); count[label.text] = (count[label.text] || 0) + 1; return; }
+      if (p.childElementCount > 2) return;
+      var line = p.textContent;
+      if (line.length < 48 && markLine.test(line.trim()) && !p.closest(outside)) p.classList.add('r-mark');
+    });
+    var info = [], measures = [];
+    labels.forEach(function (label) {
+      var p = label.p, inner = !!p.closest('blockquote, div.blockquote, .collapsible-block-content');
+      if (infoKey.test(label.text) && label.rest && label.rest.length <= 40 && !p.querySelector('br, img')) { info.push(p); return; }
+      if (label.text.length <= 24 && !p.querySelector('br') && metaKey.test(label.text) && (inner || count[label.text] > 1)) { p.classList.add('r-key'); return; }
+      /* 编号不同的“附录 049.1”“附录 049.2”各是一个小标题；完全相同又反复出现的是人名 */
+      if (/^特殊收容措施|^(描述|說明)$/.test(label.text) || (leadKey.test(label.text) && count[label.text] < 3)) {
+        if (label.rest && label.rest.length <= 36 && !/[。！？!?…]$/.test(label.rest) && !p.querySelector('br')) p.classList.add('r-title');
+        else if (label.inside) p.classList.add('r-lead');
+        if (/收容措施$/.test(label.text)) measures.push(p);
+        return;
+      }
+      if (label.text.length <= 24 && label.rest && (count[label.text] > 1 || inner) && !/[，,。]/.test(label.text) && !(metaKey.test(label.text) && p.querySelector('br'))) p.classList.add(leadKey.test(label.text) ? 'r-key' : 'r-say');
+    });
+    for (var i = 0; i < info.length;) {
+      var group = [info[i++]];
+      while (i < info.length && info[i].previousElementSibling === group[group.length - 1]) group.push(info[i++]);
+      if (group.length > 1) wrap(group, 'r-info');
+    }
+    measures.forEach(function (p) {
+      var group = [p];
+      for (var next = p.nextElementSibling; next && /^(P|UL|OL)$/.test(next.tagName) && !/r-(lead|title)/.test(next.className) && !labelOf(next); next = next.nextElementSibling) group.push(next);
+      wrap(group, 'r-proc');
+    });
+    $$('h1, h2, h3, h4, h5, h6, .r-title', scope).forEach(function (el) { if (!el.closest('[style*="align"], [align], center')) el.classList.add('r-start'); });
+    redact(scope);
+  }
+  /* 涂抹用的方块连成一条。拼成图案的（一段里大半都是方块）不处理 */
+  function redact(scope) {
+    var walker = document.createTreeWalker(scope, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT, function (node) {
+      if (node.nodeType === 3) return NodeFilter.FILTER_ACCEPT;
+      return node.classList.contains('r-wait') ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_SKIP;
+    }), found = [], node;
+    while ((node = walker.nextNode())) if (node.data.indexOf('█') >= 0 || node.data.indexOf('■■') >= 0) found.push(node);
+    found.forEach(function (node) {
+      var host = node.parentElement;
+      if (host.closest('.code, pre, tt, script, style, textarea, svg')) return;
+      var block = host.closest('p, td, li, div');
+      if (block && block.querySelector('br')) {
+        var text = block.textContent.replace(/\s/g, '');
+        if (text.length > 30 && text.replace(/[^█■▀▄▌▐░▒▓]/g, '').length > text.length * .6) return;
+      }
+      node.data.split(/((?:█|■{2})[█■]*)/).forEach(function (part, i) {
+        if (!part) return;
+        var piece = document.createTextNode(part);
+        if (i % 2) { var bar = document.createElement('span'); bar.className = 'r-bar'; bar.appendChild(piece); piece = bar; }
+        node.before(piece);
+      });
+      node.remove();
+    });
+  }
+
+  /* ---------- 分段：长文只排版屏幕附近的几段 ---------- */
+  var parts = [];
+  var idle = window.requestIdleCallback || function (work) { setTimeout(function () { work({ timeRemaining: function () { return 8; } }); }, 60); };
+  function isFloat(el) { return /block-(left|right)|float(left|right)/.test(el.className) || /left|right/.test(el.style.cssFloat); }
+  function partition() {
+    setLineLength();
+    var host = main();
+    for (var only = host; only;) {
+      host = only; only = null;
+      var total = guess(host);
+      for (var i = 0; i < host.children.length; i++) {
+        var child = host.children[i];
+        if (child.tagName === 'DIV' && !child.hasAttribute('style') && /^(list-pages-(box|item))?$/.test(child.className) && guess(child) > total * .8) only = child;
+      }
+    }
+    if (guess(host) < 5000) return;
+    parts = group(host, 'r-sec');
+    if (parts.length < 3) { parts.forEach(function (part) { part.className = 'r-flat'; }); parts = []; }
+  }
+  /* 估算排版后的高度：对话每句一段，字少也很高，所以要把段落数算进去 */
+  var perLine = 24;
+  function setLineLength() {
+    perLine = Math.max(16, Math.min(window.innerWidth - 40, parseFloat(root.style.getPropertyValue('--mw')) || 720) / 16);
+  }
+  function guess(node) {
+    if (node.rGuess === undefined) tally(node);
+    return node.rGuess;
+  }
+  /* 一次走完，每个元素都记下自己的估算值；不反复拼接文字 */
+  function tally(node) {
+    var length = 0, extra = node.nodeName === 'P' ? 30 : node.nodeName === 'IMG' ? 260 : 0;
+    for (var child = node.firstChild; child; child = child.nextSibling) {
+      if (child.nodeType === 3) length += child.length;
+      else if (child.nodeType === 1 && !child.classList.contains('r-wait')) { length += tally(child); extra += child.rExtra; }
+    }
+    node.rExtra = extra;
+    node.rGuess = Math.ceil(length / perLine) * 29 + 16 + extra;
+    return length;
+  }
+  /* 把 host 的子元素按大约一屏半一组包起来。特别长的引用框、标签页、折叠块在内部再分一层 */
+  function group(host, name) {
+    var made = [], box = null, height = 0, afterFloat = 1e9;
+    var close = function () { if (box) box.style.setProperty('--h', Math.round(height) + 'px'); box = null; height = 0; };
+    Array.prototype.slice.call(host.childNodes).forEach(function (node) {
+      var size = 0;
+      if (node.nodeType === 1) {
+        var full = guess(node);
+        if (full > 3000) inner(node);
+        var folded = node.classList.contains('collapsible-block') && !isOpen(node);
+        size = node.style.display === 'none' || /^(SCRIPT|STYLE|LINK)$/.test(node.tagName) ? 0 : folded ? 64 : full;
+        /* 浮动图片旁边的文字必须和图片在同一段里才能环绕 */
+        var fresh = afterFloat > 900 && (height > 1400 || (height > 500 && /^(H[1-6]|HR)$/.test(node.tagName)));
+        if (fresh && node.tagName !== 'BR') close();
+        afterFloat = !folded && (isFloat(node) || node.querySelector('.block-right, .block-left, .floatright, .floatleft')) ? 0 : afterFloat + size;
+      }
+      if (!box) { box = document.createElement('div'); box.className = name; node.before(box); made.push(box); }
+      box.appendChild(node);
+      height += size;
+    });
+    close();
+    return made;
+  }
+  function inner(node) {
+    if (!/^(DIV|BLOCKQUOTE)$/.test(node.tagName) || /flex|grid|column|absolute/.test(node.getAttribute('style') || '')) return;
+    var direct = node.classList.contains('yui-navset') || node.classList.contains('yui-content') || node.classList.contains('collapsible-block') || node.classList.contains('collapsible-block-unfolded');
+    if (!direct && node.children.length > 5) { group(node, 'r-sub'); return; }
+    Array.prototype.slice.call(node.children).forEach(function (child) { if (guess(child) > 3000) inner(child); });
+  }
+  /* 空闲时逐段量出真实高度，进度条和滚动条就准了；一次只量一两段，不挡滚动 */
+  var measuring = 0, scrolledAt = -1000, whole = false;
+  function measureParts() {
+    var run = ++measuring, next = 0;
+    /* 先里后外：外层的高度由里层的高度加起来 */
+    var list = [];
+    parts.forEach(function (part) { $$('.r-sub', part).reverse().forEach(function (sub) { list.push(sub); }); list.push(part); });
+    if (!parts.length) list = $$('.r-sub', main()).reverse();
+    if (!list.length || whole) return;
+    idle(function step(deadline) {
+      /* 正在滚动就让路，停稳了再接着量 */
+      if (performance.now() - scrolledAt < 300) { setTimeout(function () { idle(step); }, 300); return; }
+      while (run === measuring && next < list.length) {
+        var part = list[next++];
+        if (part.classList.contains('r-sub') && !part.offsetParent) continue; /* 折叠着的不用量 */
+        part.style.contentVisibility = 'visible';
+        var height = part.offsetHeight;
+        part.style.contentVisibility = '';
+        if (height) part.style.setProperty('--h', height + 'px');
+        if (deadline.timeRemaining() < 6) break;
+      }
+      if (run === measuring && next < list.length) idle(step);
+    });
   }
 
   /* ---------- 目录 ---------- */
   var headings = [];
-  var sections = /^(项目(编号|等级|分级|名称)|特殊收容措施|收容措施|描述|說明|说明|附录|附錄|附件|补遗|補遺|事件|实验|實驗|访谈|訪談|采访|日志|日誌|历史|歷史|更新|前言|结语|注|物品|文件|记录|記錄)/;
   function toc() {
-    headings = [];
-    var labels = {};
-    $$('p > strong:first-child', main()).forEach(function (el) { var t = el.textContent.trim(); labels[t] = (labels[t] || 0) + 1; });
-    $$('h1, h2, h3, h4, h5, h6, p > strong:first-child, .collapsible-block-folded > a', main()).forEach(function (el) {
-      if (el.closest('#toc, .licensebox, .content-panel, .anom-bar, .r-head, .r-foot')) return;
-      var text = el.textContent.trim().replace(/\s+/g, ' ');
-      if (!text) return;
-      var tag = el.tagName, level;
-      if (tag === 'STRONG') {
-        /* SCP 文档大多不用标题，而是“描述：”这样的加粗段首 */
-        var before = el.previousSibling;
-        if (before && before.textContent.trim()) return;
-        var after = el.nextSibling && el.nextSibling.textContent.trim();
-        if (!/[:：]$/.test(text) && !/^[:：]/.test(after || '')) return;
-        /* 反复出现的多半是对话里的人名 */
-        if (text.length > 24 || (!sections.test(text) && (labels[text] > 1 || el.closest('blockquote, td, .collapsible-block-content')))) return;
-        level = 2;
-      } else level = tag === 'A' ? 3 : Math.min(3, +tag[1]);
-      headings.push(el);
-      headings[headings.length - 1].rLevel = level;
-      headings[headings.length - 1].rText = text.replace(/[:：]$/, '').replace(/^[+▶►‡\-–—\s]+/, '').slice(0, 60) || text.slice(0, 60);
+    if (!headings.length) {
+      var labels = {};
+      $$('p > strong:first-child', main()).forEach(function (el) { var t = el.textContent.trim(); labels[t] = (labels[t] || 0) + 1; });
+      $$('h1, h2, h3, h4, h5, h6, p > strong:first-child, .collapsible-block-folded > a', main()).forEach(function (el) {
+        if (el.closest('#toc, .licensebox, .content-panel, .anom-bar, .r-head, .r-foot')) return;
+        var text = el.textContent.trim().replace(/\s+/g, ' ');
+        if (!text && el.classList.contains('r-nolabel')) text = '更多信息';
+        if (!/[\p{L}\p{N}]/u.test(text)) return;
+        var tag = el.tagName, level;
+        if (tag === 'STRONG') {
+          /* SCP 文档大多不用标题，而是“描述：”这样的加粗段首 */
+          var before = el.previousSibling;
+          if (before && before.textContent.trim()) return;
+          var after = el.nextSibling && el.nextSibling.textContent.trim();
+          if (!/[:：]$/.test(text) && !/^[:：]/.test(after || '')) return;
+          /* 反复出现的多半是对话里的人名 */
+          if (text.length > 24 || (!infoKey.test(text) && !leadKey.test(text) && (labels[text] > 1 || el.closest('blockquote, td, .collapsible-block-content')))) return;
+          level = 2;
+        } else level = tag === 'A' ? 3 : Math.min(3, +tag[1]);
+        el.rLevel = level;
+        el.rText = text.replace(/[:：]$/, '').replace(/^[+▶►‡\-–—\s]+/, '').slice(0, 60) || text.slice(0, 60);
+        headings.push(el);
+      });
+    }
+    var here = currentPart ? parts.indexOf(currentPart) : -1, line = readingLine(), current = -1;
+    headings.forEach(function (el, i) {
+      var part = here < 0 ? -1 : parts.indexOf(el.closest('.r-sec'));
+      if (part > here) return;
+      /* 前面几段一定已经读过；只有当前这一段需要量位置，不会把屏幕外的段落都排版一遍 */
+      if (part >= 0 && part < here) { if (!el.closest('.collapsible-block-unfolded[style*="none"]')) current = i; return; }
+      var rect = target(el).getBoundingClientRect();
+      if (rect.height && rect.top <= line) current = i;
     });
-    var top = window.scrollY + 120, current = -1;
-    return headings.map(function (el, i) {
-      var rect = el.getBoundingClientRect();
-      if (rect.height && rect.top + window.scrollY <= top) current = i;
-      return { text: el.rText, level: el.rLevel, i: i };
-    }).map(function (item) { item.current = item.i === current; return item; });
+    return headings.map(function (el, i) { return { text: el.rText, level: el.rLevel, i: i, current: i === current }; });
+  }
+  /* 折叠块的标题在展开后会隐藏，改用整个折叠块的位置 */
+  function target(el) { return el.classList.contains('collapsible-block-link') ? el.closest('.collapsible-block') : el; }
+  function topInset() { return parseFloat(getComputedStyle(root).getPropertyValue('--top')) || 0; }
+  function readingLine() { return topInset() + 64; }
+  /* 盯住压在阅读线上的那一段。滚动时不用任何计算，浏览器只在换段时通知一次 */
+  var currentPart = null, watcher = null;
+  function watchParts() {
+    if (watcher) watcher.disconnect();
+    if (!parts.length) return;
+    var line = Math.round(readingLine()), rest = Math.max(0, window.innerHeight - line - 1);
+    watcher = new IntersectionObserver(function (changes) {
+      changes.forEach(function (change) { if (change.isIntersecting) currentPart = change.target; });
+    }, { rootMargin: '-' + line + 'px 0px -' + rest + 'px 0px' });
+    parts.forEach(function (part) { watcher.observe(part); });
   }
   function scrollToElement(el, smooth) {
     reveal(el);
-    var top = parseFloat(getComputedStyle(root).getPropertyValue('--top')) || 0;
-    window.scrollTo({ top: Math.max(0, el.getBoundingClientRect().top + window.scrollY - top - 16), behavior: smooth ? 'smooth' : 'auto' });
+    el = target(el);
+    var gap = topInset() + 16;
+    window.scrollTo({ top: Math.max(0, el.getBoundingClientRect().top + window.scrollY - gap), behavior: smooth ? 'smooth' : 'auto' });
+    if (!smooth) settleAt(el, gap);
+  }
+  /* 目标附近的段落这时才真正排版，高度和估算有出入，接下来几帧再校正 */
+  function settleAt(el, top) {
+    var tries = 0, y = window.scrollY, moved = touches;
+    requestAnimationFrame(function check() {
+      if (moved !== touches || Math.abs(window.scrollY - y) > 4000) return;
+      var off = el.getBoundingClientRect().top - top;
+      if (Math.abs(off) > 1) window.scrollBy(0, off);
+      if (++tries < 4) requestAnimationFrame(check);
+    });
   }
 
   /* ---------- 阅读位置：记住屏幕顶端是第几个段落 ---------- */
-  var touched = false, restoring = null, blocks = null;
-  function blockList() { return blocks || (blocks = $$('p, li, h1, h2, h3, h4, h5, h6, tr, img, .collapsible-block-folded', main())); }
-  function position() {
-    var range = root.scrollHeight - window.innerHeight;
-    var list = blockList(), anchor = '';
+  var touches = 0, touched = false, restoring = null, blocks = null;
+  var blockNames = 'p, li, h1, h2, h3, h4, h5, h6, tr, img, .collapsible-block-folded';
+  function blockList() {
+    if (!blocks) { blocks = $$(blockNames, main()); blocks.forEach(function (el, i) { el.rIndex = i; }); }
+    return blocks;
+  }
+  function firstVisible(list) {
+    var sub = null, above = false;
     for (var i = 0; i < list.length; i++) {
+      /* 屏幕上方的内层分段整段跳过，读它里面的位置会迫使浏览器排版 */
+      var own = list[i].closest('.r-sub');
+      if (own !== sub) { sub = own; above = !!own && own.getBoundingClientRect().bottom <= 0; }
+      if (above) continue;
       var rect = list[i].getBoundingClientRect();
-      if (rect.height && rect.bottom > 0) { anchor = i + ':' + Math.round(rect.top); break; }
+      if (rect.height && rect.bottom > 0) return list[i].rIndex + ':' + Math.round(rect.top);
     }
+    return '';
+  }
+  function position() {
+    var range = root.scrollHeight - window.innerHeight, list = blockList(), anchor = '';
+    if (parts.length) {
+      /* 段落自上而下排列，二分找到屏幕顶端那一段，只看它里面的 */
+      var low = 0, high = parts.length - 1;
+      while (low < high) { var mid = (low + high) >> 1; if (parts[mid].getBoundingClientRect().bottom > 0) high = mid; else low = mid + 1; }
+      for (; low < parts.length && !anchor; low++) anchor = firstVisible($$(blockNames, parts[low]));
+    } else anchor = firstVisible(list);
     return { t: 'position', fraction: range > 0 ? Math.min(1, Math.max(0, window.scrollY / range)) : 0, anchor: anchor };
   }
   function restore() {
     if (!restoring || touched) return;
-    var parts = (restoring.anchor || '').split(':'), el = blockList()[+parts[0]];
-    if (parts.length === 2 && el) {
-      reveal(el);
-      window.scrollTo(0, el.getBoundingClientRect().top + window.scrollY - +parts[1]);
+    var saved = (restoring.anchor || '').split(':'), el = blockList()[+saved[0]];
+    if (saved.length === 2 && el) {
+      reveal(el, true);
+      window.scrollTo(0, el.getBoundingClientRect().top + window.scrollY - +saved[1]);
+      if (restoring.fraction > 0) settleAt(el, +saved[1]);
     } else window.scrollTo(0, restoring.fraction * (root.scrollHeight - window.innerHeight));
   }
-  var settle;
+  /* 滚动时只记时间；停下来以后才算一次位置 */
+  var waiting = false;
+  function whenStill() {
+    var rest = scrolledAt + 350 - performance.now();
+    if (rest > 0) { setTimeout(whenStill, rest); return; }
+    waiting = false;
+    send(position());
+  }
   window.addEventListener('scroll', function () {
-    clearTimeout(settle);
-    settle = setTimeout(function () { send(position()); }, 350);
-    hideNote();
+    scrolledAt = performance.now();
+    if (!waiting) { waiting = true; setTimeout(whenStill, 350); }
+    if (note) hideNote();
   }, { passive: true });
-  window.addEventListener('touchstart', function () { touched = true; }, { passive: true });
+  window.addEventListener('touchstart', function () { touched = true; touches++; }, { passive: true });
+
+  /* ---------- 图片尺寸：告诉应用，下次打开直接留好位置 ---------- */
+  var sizes = [], sizeTimer = 0;
+  document.addEventListener('load', function (event) {
+    var img = event.target;
+    if (img.nodeName !== 'IMG' || !img.naturalWidth || img.hasAttribute('width')) return;
+    sizes.push([img.getAttribute('src'), img.naturalWidth, img.naturalHeight]);
+    clearTimeout(sizeTimer);
+    sizeTimer = setTimeout(function () { send({ t: 'sizes', list: sizes }); sizes = []; }, 1000);
+  }, true);
 
   /* ---------- 脚注浮窗、点击 ---------- */
   var note = null;
@@ -241,6 +527,7 @@
       event.preventDefault();
       var block = link.closest('.collapsible-block'), open = isOpen(block), before = link.getBoundingClientRect().top;
       setFold(block, !open);
+      if (!open) measureParts();
       if (open && before < 0) scrollToElement(block, false);
       return;
     }
@@ -250,6 +537,9 @@
       selectTab(tab.closest('.yui-navset'), Array.prototype.indexOf.call(tab.parentElement.children, tab));
       return;
     }
+    /* 成人内容提示：“继续”原本由 Wikidot 的脚本收起提示 */
+    var warning = link && /^javascript:/.test(link.getAttribute('href') || '') && link.closest('.choice') && link.closest('#u-adult-warning');
+    if (warning) { event.preventDefault(); warning.style.display = 'none'; return; }
     if (link && /^#./.test(link.getAttribute('href') || '')) {
       var target = document.getElementById(decodeURIComponent(link.getAttribute('href').slice(1)));
       event.preventDefault();
@@ -289,21 +579,46 @@
       Object.keys(vars).forEach(function (key) { root.style.setProperty('--' + key, vars[key]); });
       root.classList.toggle('night', night);
       root.classList.toggle('serif', serif);
-      if (night) adaptForNight();
+      if (night && !original) adaptForNight();
+      watchParts();
+      measureParts();
     },
     toc: function () { return JSON.stringify(toc()); },
     go: function (index) { if (headings[index]) scrollToElement(headings[index], false); },
     restore: function (fraction, anchor) { restoring = { fraction: fraction, anchor: anchor }; restore(); },
-    top: function () { touched = true; window.scrollTo({ top: 0, behavior: window.scrollY < 12000 ? 'smooth' : 'auto' }); },
-    expandAll: function () { $$('.collapsible-block').forEach(function (block) { setFold(block, true); }); },
+    top: function () { touched = true; touches++; window.scrollTo({ top: 0, behavior: window.scrollY < 12000 ? 'smooth' : 'auto' }); },
+    expandAll: function () { $$('.collapsible-block').forEach(function (block) { setFold(block, true); }); measureParts(); },
+    /* 截长图前把全部段落和图片都排出来；返回还没加载完的图片数 */
+    whole: function (on) {
+      whole = on;
+      $$('.r-sec, .r-sub').forEach(function (part) { part.style.contentVisibility = on ? 'visible' : ''; });
+      if (!on) { measureParts(); return 0; }
+      return $$('img', main()).filter(function (img) { img.loading = 'eager'; return img.checkVisibility() && !img.complete; }).length;
+    },
     text: function () { return main().innerText; }
   };
 
   document.addEventListener('DOMContentLoaded', function () {
-    tidy();
-    if (root.classList.contains('night')) adaptForNight();
+    try {
+      tidy();
+      if (!original) {
+        defer(main());
+        dress(main());
+        if (root.classList.contains('night')) adaptForNight();
+        partition();
+      }
+    } finally {
+      root.classList.remove('r-boot'); /* 整理出错也要把正文显示出来 */
+    }
+    watchParts();
     if (window.__restore) { restoring = window.__restore; restore(); }
     send({ t: 'ready' });
+    measureParts();
+    var width = window.innerWidth;
+    window.addEventListener('resize', function () {
+      watchParts();
+      if (window.innerWidth !== width) { width = window.innerWidth; measureParts(); }
+    });
   });
   window.addEventListener('load', function () { restore(); });
 })();

@@ -8,6 +8,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import info.free.scp.data.catalog.CatalogEntry
 import info.free.scp.data.catalog.ObjectClass
+import info.free.scp.data.detail.AuthorStyle
 import info.free.scp.data.detail.DetailLinkResolver
 import info.free.scp.data.settings.ReaderStyle
 import info.free.scp.ui.common.splitTitle
@@ -59,30 +60,70 @@ internal object ReaderHtml {
     const val ASSET_PATH = "/__reader/"
     const val SCHEME = "scp-reader"
 
+    private const val VIEWPORT = "<meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+
+    /** 只和正文有关、比较费时的部分，结果可以缓存。 */
+    fun prepare(body: String, traditional: Boolean, sizes: Map<String, Pair<Int, Int>> = emptyMap()): String =
+        images(secureLinks(if (traditional) toTraditional(body) else body), sizes)
+
+    /** [body] 是 [prepare] 的结果。[author] 不为空时用原站和作者的样式，否则用应用的统一样式。 */
     fun compose(
         body: String,
         frame: ReaderFrame,
         look: ReaderLook,
         traditional: Boolean,
-        restore: Pair<Float, String>? = null
+        restore: Pair<Float, String>? = null,
+        author: AuthorStyle? = null
     ): String {
         val text: (String) -> String = { if (traditional) toTraditional(it) else it }
-        val classes = listOfNotNull("night".takeIf { look.night }, "serif".takeIf { look.serif }, "trad".takeIf { traditional })
-        return buildString(body.length + 4096) {
+        val classes = listOfNotNull("r-boot", "original".takeIf { author != null }, "night".takeIf { look.night },
+            "serif".takeIf { look.serif }, "trad".takeIf { traditional })
+        return buildString(body.length + 4096 + author?.blocks.orEmpty().sumOf { it.length }) {
             append("<!DOCTYPE html><html lang=\"zh\" class=\"").append(classes.joinToString(" "))
-            append("\" style=\"").append(look.inlineStyle()).append("\"><head><meta charset=\"utf-8\">")
-            append("<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">")
-            append("<link rel=\"stylesheet\" href=\"").append(ASSET_PATH).append("reader.css\">")
+            append("\" style=\"").append(look.inlineStyle()).append("\"><head>").append(VIEWPORT)
+            author?.blocks?.forEach { append("<style>").append(it).append("</style>") }
+            append(sheet("frame.css"))
+            if (author == null) append(sheet("reader.css"))
             append("<script src=\"").append(ASSET_PATH).append("reader.js\"></script>")
             restore?.let { (fraction, anchor) ->
                 append("<script>window.__restore=").append(JSONObject(mapOf("fraction" to fraction, "anchor" to anchor)))
                 append("</script>")
             }
             append("</head><body>")
-            append(text(header(frame)))
-            append(secureLinks(text(body)))
+            if (author == null) append(text(header(frame))).append(body)
+            else {
+                // 作者的 CSS 常以站点的外层结构为前提，这里搭出同样的几层
+                append("<div id=\"container-wrap\"><div id=\"container\"><div id=\"content-wrap\"><div id=\"main-content\">")
+                append("<div id=\"page-title\">").append(text(escape(frame.title))).append("</div>")
+                append(body).append("</div></div></div></div>")
+            }
             append(text(footer(frame)))
             append("</body></html>")
+        }
+    }
+
+    private fun sheet(name: String) = "<link rel=\"stylesheet\" href=\"$ASSET_PATH$name\">"
+
+    private val image = Regex("<img\\b[^>]*>", RegexOption.IGNORE_CASE)
+    private val source = Regex("\\bsrc=[\"']([^\"']*)", RegexOption.IGNORE_CASE)
+    private val sized = Regex("\\s(width|height|loading)=", RegexOption.IGNORE_CASE)
+
+    /**
+     * 懒加载必须写在 HTML 里：等脚本运行时，浏览器已经开始下载所有图片了。
+     * 第一张通常就在首屏，照常加载。以前量过尺寸的图片写上宽高，加载前就留好位置。
+     */
+    internal fun images(html: String, sizes: Map<String, Pair<Int, Int>>): String {
+        var first = true
+        return image.replace(html) { match ->
+            val tag = match.value
+            if (sized.containsMatchIn(tag)) return@replace tag.replaceRange(0, 4, "<img decoding=\"async\"" + if (" loading=" in tag) "" else " loading=\"lazy\"")
+            val size = source.find(tag)?.groupValues?.get(1)?.replace("&amp;", "&")?.let(sizes::get)
+            buildString(tag.length + 80) {
+                append("<img decoding=\"async\"")
+                if (first && "avatar.php" !in tag) first = false else append(" loading=\"lazy\"")
+                size?.let { (width, height) -> append(" data-r width=\"").append(width).append("\" height=\"").append(height).append('"') }
+                append(tag, 4, tag.length)
+            }
         }
     }
 
