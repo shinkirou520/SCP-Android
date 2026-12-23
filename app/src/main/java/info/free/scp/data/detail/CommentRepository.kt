@@ -29,7 +29,7 @@ internal class CommentRepository(
     private val site: String = SCP_SITE_URL
 ) {
     suspend fun load(link: String): CommentResult = guarded {
-        val thread = CommentParser.thread(fetch(site + "/" + DetailLinkResolver.toApiPath(link)))
+        val thread = CommentParser.thread(fetch(site + "/" + DetailLinkResolver.toSitePath(link)))
         when {
             thread == null -> CommentResult.Failed("这个页面没有讨论区入口")
             thread.count == 0 -> CommentResult.None

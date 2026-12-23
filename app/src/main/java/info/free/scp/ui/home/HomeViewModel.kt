@@ -7,11 +7,13 @@ import info.free.scp.bean.ScpRecordModel
 import info.free.scp.data.catalog.CatalogEntry
 import info.free.scp.data.catalog.CatalogRepository
 import info.free.scp.data.feed.FeedIndexUiState
+import info.free.scp.data.feed.FeedKind
 import info.free.scp.data.feed.FeedRepository
 import info.free.scp.data.reading.ReadingPositions
 import info.free.scp.data.reading.UserLibrary
 import info.free.scp.util.normalizeLink
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.asStateFlow
@@ -34,17 +36,26 @@ class HomeViewModel : ViewModel() {
     val continuing = UserLibrary.recent(30).map(::unfinished).flowOn(Dispatchers.IO)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
+    private var loadingFeed: Job? = null
+
+    fun loadFeed() {
+        loadingFeed?.cancel()
+        mutableFeed.update { it.beginLoad() }
+        loadingFeed = viewModelScope.launch {
+            launch {
+                val created = FeedRepository.page(FeedKind.LATEST_CREATED, 1)
+                mutableFeed.update { it.copy(create = it.create.finish(created)) }
+            }
+            launch {
+                val translated = FeedRepository.page(FeedKind.LATEST_TRANSLATED, 1)
+                mutableFeed.update { it.copy(translate = it.translate.finish(translated)) }
+            }
+        }
+    }
+
     init {
         loadFeed()
         shufflePicks()
-    }
-
-    fun loadFeed() {
-        mutableFeed.update { it.beginLoad() }
-        viewModelScope.launch {
-            val result = FeedRepository.index()
-            mutableFeed.update { it.applyResult(result) }
-        }
     }
 
     fun shufflePicks() {

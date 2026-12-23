@@ -114,7 +114,8 @@ class ReaderViewModel(val link: String, initialTitle: String) : ViewModel() {
             }
             val title = article.entry?.title ?: (article.result as? DetailReadResult.Hit)?.title ?: state.value.title
             UserLibrary.recordOpened(link, title)
-            val author = (if (forceOnline) AuthorStyles.fetch(link) else null) ?: state.value.author ?: AuthorStyles.cached(link)
+            // 联网取正文时作者样式已经一起更新
+            val author = AuthorStyles.cached(link) ?: state.value.author
             mutableState.update {
                 it.copy(
                     title = title, entry = article.entry, content = contentOf(article.result), tags = article.tags,
@@ -162,7 +163,9 @@ class ReaderViewModel(val link: String, initialTitle: String) : ViewModel() {
     private fun contentOf(result: DetailReadResult): ReaderContent = when (result) {
         is DetailReadResult.Hit -> ReaderContent.Article(result.html)
         DetailReadResult.NotFound -> ReaderContent.Unavailable("页面不存在", "中文站还没有这篇文档，或者已被删除")
-        DetailReadResult.Missing, DetailReadResult.Failed ->
+        DetailReadResult.Missing -> ReaderContent.Unavailable("没有公开的正文",
+            "中文站有这个页面，但没有给出正文，可能是成人内容，或只对成员开放。可以用网页模式打开原页面", canTryWeb = true)
+        DetailReadResult.Failed ->
             if (HttpManager.isOnline()) {
                 ReaderContent.Unavailable("加载失败", "没能取到正文，可以重试，或用网页模式打开原页面", canTryWeb = true)
             } else {

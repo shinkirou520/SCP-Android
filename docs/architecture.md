@@ -25,7 +25,7 @@ MainActivity ─ ScpApp ─ AppScaffold（底栏 / 侧边栏）─ NavDisplay
 | `data/feed`、`discover`、`draft` | 最近更新和榜单、游戏和传送门、草稿 |
 | `data/update`、`backup` | 数据 Release 下载与合并、个人数据备份与恢复 |
 | `data/settings` | `AppSettings`：界面与阅读设置，`StateFlow` 是唯一数据源 |
-| `db`、`bean`、`service`、`util` | Room 数据库、实体与 DTO、网络接口、工具 |
+| `db`、`bean`、`service`、`util` | Room 数据库、实体与 DTO、网络客户端、工具 |
 
 ## 2. 启动
 
@@ -59,21 +59,22 @@ Activity 自己处理旋转、分屏、折叠和日夜切换（见 Manifest 的 
 ## 5. 数据流
 
 - **目录**：内置库可离线使用，见[数据库](database.md)。旧目录库没有 `scp_page`、`scp_tag` 表时自动退回只用 `scps`。
-- **正文**：先查本地正文库，再请求接口，接口没有就由 `SitePage` 直接取中文站的页面。接口没有收录 001 提案、作者页、指南和系列目录，也不支持 `/offset/1` 分页链接，所以只有中文站返回 404 才算“页面不存在”。
+- **正文**：先查本地正文库，没有就由 `SitePage` 解析中文站的页面，标题、标签和作者样式一起取到。只有中文站返回 404 才算“页面不存在”；页面在但正文为空（成人内容警告页等）时提示改用网页模式。
 - **正文搜索**：把正文库按 rowid 切片并行扫描，边扫边出结果。不建索引，不占额外空间。
 - **评论**：直接解析中分站讨论区，需要登录 Wikidot。登录在应用内网页完成，Cookie 存在 `credentials` 偏好，不进入备份。
-- **最近更新、榜单**：只能联网获取。
+- **最近更新、榜单**：`FeedRepository` 解析中文站的列表页，只能联网获取。
 
-### 后端接口（`service/ApiService.kt`）
+### 用到的中文站页面
 
-默认地址为 `https://api.zhufree.fun/`，可在设置里改，必须是 HTTPS。
+应用没有自己的后端，也不使用原项目的接口。中文站改版时，要改的是 `SitePage`、`FeedParser`、`CommentParser` 和 `AuthorStyle.parse`。
 
-| 路径 | 用途 |
+| 页面 | 用途 |
 | --- | --- |
-| `/latest_index/` | 首页最近原创、最近翻译 |
-| `/latest_cn/{page}`、`/latest_translated/{page}` | 最近更新 |
-| `/top_rated_*/{page}`、`/top_rated_goi/` | 榜单 |
-| `/get_detail/{link}`、`/get_scp_tag/{link}` | 正文、标签 |
+| `/{文章}` | 正文、标题、标签、作者样式、讨论区入口 |
+| `/most-recently-created-cn`、`/most-recently-created-translated` | 首页最近原创、最近翻译，最近更新 |
+| `/top-rated-pages` 及其分类 | 榜单 |
+
+离线数据包仍来自 SCP-Spider 的数据发布，见[构建与发布](build-and-release.md)。
 
 ## 6. 主题
 
@@ -100,6 +101,6 @@ Activity 自己处理旋转、分屏、折叠和日夜切换（见 Manifest 的 
 | `read_settings` | `AppSettings` 的全部设置。`detail_text_size`、`detail_hanz_type`、`hide_finished_article` 沿用旧版的键和格式 |
 | `reading_positions` | 阅读位置 |
 | `level` | 代号、职业、编号、积分 |
-| `app` | 接口地址等 |
+| `app` | 旧版遗留，只用来迁移登录信息 |
 | `credentials` | Wikidot 登录信息，不备份 |
 | `data_updates` | 数据更新状态、仅 Wi-Fi 下载 |

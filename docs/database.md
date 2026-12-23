@@ -19,7 +19,7 @@
 | `_id` | INTEGER PK（NOT NULL） | 主键 |
 | `_index` | INTEGER NOT NULL | 同一 `scp_type` 内的次序，用于上一篇/下一篇 |
 | `title` | TEXT NOT NULL | 标题，如 `SCP-001 - 等待解密[已锁]` |
-| `link` | TEXT NOT NULL | 站内相对路径，如 `/scp-001`。在线接口与离线库都以它为文档标识 |
+| `link` | TEXT NOT NULL | 站内相对路径，如 `/scp-001`。联网取正文和离线库都以它为文档标识 |
 | `scp_type` | INTEGER NOT NULL | 文档类型，取值见下表 |
 | `author` | TEXT | 作者（可空） |
 | `created_time` | TEXT | 创建时间（故事类使用，可空） |

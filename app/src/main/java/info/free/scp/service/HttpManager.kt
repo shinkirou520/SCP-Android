@@ -3,7 +3,6 @@ package info.free.scp.service
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import info.free.scp.ScpApplication
-import info.free.scp.util.PreferenceUtil
 import okhttp3.Cache
 import okhttp3.Call
 import okhttp3.Callback
@@ -24,10 +23,6 @@ object HttpManager {
             .cache(Cache(File(ScpApplication.context.cacheDir, "http"), 64L * 1024 * 1024))
             .build()
     }
-
-    private val services by lazy { FeedApiServiceCache(client, PreferenceUtil::getApiUrl) }
-
-    val api: ApiService get() = services.get()
 
     fun isOnline(): Boolean {
         val connectivity = ScpApplication.context.getSystemService(ConnectivityManager::class.java) ?: return false

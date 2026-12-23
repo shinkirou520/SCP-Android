@@ -4,14 +4,14 @@
 
 ## 准备
 
-1. 建一个样本目录，放入 `文章名.json`（正文接口原样返回）。要看原版样式，再放 `pages/文章名.html`（原站页面）。样本是别人的文章，不要提交。
+1. 建一个样本目录，放入 `文章名.html`（中文站页面原样保存，例如 `curl -L https://scp-wiki-cn.wikidot.com/scp-173 -o scp-173.html`）。样本是别人的文章，不要提交。
 2. 导出 HTML：
 
    ```
    ./gradlew :app:testDebugUnitTest --tests '*ReaderExportTest' -PreaderSamples=样本目录
    ```
 
-   结果在 `样本目录/html/`，每篇有 `-day`、`-night`，有原站页面的还有 `-original`；`timing.csv` 是繁简转换和拼接的耗时。
+   结果在 `样本目录/html/`，每篇有 `-day`、`-night`、`-original`；`timing.csv` 是繁简转换和拼接的耗时。
 
 ## 使用
 

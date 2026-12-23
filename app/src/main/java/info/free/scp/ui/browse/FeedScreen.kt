@@ -93,7 +93,7 @@ class FeedViewModel(kind: FeedKind) : ViewModel() {
                     val known = if (page == 1) emptyList() else current.items
                     // 榜单翻页期间可能有变动，同一篇不重复显示
                     val items = (known + models.map { it.toDocItem() }).distinctBy { it.link }
-                    FeedState(current.kind, items, page, ended = !current.kind.paged || items.size == known.size)
+                    FeedState(current.kind, items, page, ended = items.size == known.size)
                 },
                 onFailure = { current.copy(loading = false, failed = true) }
             )

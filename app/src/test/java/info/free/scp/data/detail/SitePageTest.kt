@@ -21,6 +21,8 @@ class SitePageTest {
             asked += path
             val (code, body) = when (path) {
                 "/scp-6000/offset/1" -> 200 to page
+                "/adult:x" -> 200 to "<html><body><div id='page-title'>内容警告</div><div id='page-content'>\n </div></body></html>"
+                "/picture-only" -> 200 to "<html><body><div id='page-content'><p><img src='a.png'></p></div></body></html>"
                 "/busy" -> 503 to "busy"
                 "/login" -> 200 to "<html><body>请登录</body></html>"
                 else -> 404 to page
@@ -60,23 +62,10 @@ class SitePageTest {
     @Test
     fun pageWithoutContentIsNotAnArticle() = assertNull(SitePage.parse("<html><body></body></html>"))
 
+    /** 成人内容页只有标题，正文是空的；只有图片的文章不算空。 */
     @Test
-    fun siteDecidesWheneverTheApiHasNoText() = runBlocking {
-        val hit = DetailReadResult.Hit("x", null)
-        val calls = mutableListOf<String>()
-        suspend fun online(link: String, api: DetailReadResult, site: DetailReadResult): DetailReadResult {
-            calls.clear()
-            return DetailRepository.online(link, { calls += "api"; api }, { calls += "site"; site })
-        }
-        assertEquals(hit, online("/scp-173", hit, DetailReadResult.NotFound))
-        assertEquals(listOf("api"), calls)
-        for (api in listOf(DetailReadResult.NotFound, DetailReadResult.Missing, DetailReadResult.Failed)) {
-            assertEquals(hit, online("/plague-s-proposal", api, hit))
-            assertEquals(DetailReadResult.NotFound, online("/plague-s-proposal", api, DetailReadResult.NotFound))
-            assertEquals(DetailReadResult.Failed, online("/plague-s-proposal", api, DetailReadResult.Failed))
-        }
-        // 分页链接接口不支持，直接问中文站
-        assertEquals(hit, online("/scp-6000/offset/1", DetailReadResult.NotFound, hit))
-        assertEquals(listOf("site"), calls)
+    fun pageWithoutPublicTextIsMissing() = runBlocking {
+        assertEquals(DetailReadResult.Missing, site.load("/adult:x"))
+        assertTrue(site.load("/picture-only") is DetailReadResult.Hit)
     }
 }

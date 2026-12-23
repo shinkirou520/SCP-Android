@@ -48,7 +48,6 @@ import info.free.scp.data.catalog.CatalogEntry
 import info.free.scp.data.feed.FeedIndexUiState
 import info.free.scp.data.feed.FeedKind
 import info.free.scp.data.feed.FeedSectionState
-import info.free.scp.data.feed.meta
 import info.free.scp.ui.common.DocItem
 import info.free.scp.ui.common.DocMenu
 import info.free.scp.ui.common.DocRow
@@ -64,16 +63,12 @@ import info.free.scp.ui.nav.LocalNavigator
 import info.free.scp.ui.nav.Route
 import info.free.scp.ui.theme.MonoStyle
 
-fun FeedModel.toDocItem(): DocItem {
-    val meta = meta()
-    return DocItem(
-        link = link,
-        title = title,
-        rating = meta.rating,
-        meta = listOfNotNull(meta.author, createdTime?.takeIf { it.isNotBlank() }, meta.comments?.let { "$it 评论" })
-            .joinToString(" · ").ifEmpty { null }
-    )
-}
+fun FeedModel.toDocItem(): DocItem = DocItem(
+    link = link,
+    title = title,
+    rating = rating,
+    meta = listOfNotNull(author, createdTime, comments?.let { "$it 评论" }).joinToString(" · ").ifEmpty { null }
+)
 
 @Composable
 fun HomeScreen(model: HomeViewModel = viewModel { HomeViewModel() }) {
