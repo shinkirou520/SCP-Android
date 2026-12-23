@@ -16,6 +16,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.io.IOException
 import kotlin.coroutines.resume
@@ -28,6 +29,7 @@ internal object ReaderCapture {
     /** 单张最高像素；再高很多应用打不开。 */
     private const val MAX_IMAGE_HEIGHT = 8000
     private const val MAX_IMAGES = 9
+    private const val MAX_IMAGE_WAIT = 10_000L
 
     /** 返回需要提示用户的话，正常时为 null。 */
     suspend fun shareLongImage(activity: Activity, web: ReaderWebView, title: String): String? {
@@ -40,6 +42,7 @@ internal object ReaderCapture {
             }
             // 等工具栏隐藏后的画面出来
             delay(120)
+            loadEverything(web)
             val files = capture(activity, web, directory, title)
             share(activity, files.map { FileProvider.getUriForFile(activity, "${activity.packageName}.fileprovider", it) })
             if (web.scrollRange + web.height > files.size.toLong() * MAX_IMAGE_HEIGHT) {
@@ -48,9 +51,20 @@ internal object ReaderCapture {
         } catch (failure: IOException) {
             "生成长图失败：${failure.message}"
         } finally {
+            web.evaluateJavascript("window.Reader&&Reader.whole(false)", null)
             web.scrollTo(0, start)
         }
     }
+
+    /** 屏幕外的段落和图片平时不处理，截长图前要全部排好，否则总高度会边截边变。 */
+    private suspend fun loadEverything(web: WebView) {
+        withTimeoutOrNull(MAX_IMAGE_WAIT) {
+            while (web.ask("window.Reader?Reader.whole(true):0").let { it != "0" && it != "null" }) delay(200)
+        }
+    }
+
+    private suspend fun WebView.ask(script: String): String =
+        suspendCancellableCoroutine { continuation -> evaluateJavascript(script) { continuation.resume(it) } }
 
     private suspend fun capture(activity: Activity, web: ReaderWebView, directory: File, title: String): List<File> {
         val total = web.scrollRange + web.height

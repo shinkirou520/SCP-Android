@@ -6,25 +6,25 @@ import androidx.lifecycle.viewModelScope
 import info.free.scp.bean.CommentModel
 import info.free.scp.bean.ScpLikeModel
 import info.free.scp.data.catalog.CatalogEntry
-import info.free.scp.data.catalog.CatalogRepository
+import info.free.scp.data.detail.AuthorStyle
+import info.free.scp.data.detail.AuthorStyles
 import info.free.scp.data.detail.CommentRepository
 import info.free.scp.data.detail.CommentResult
 import info.free.scp.data.detail.DetailReadResult
-import info.free.scp.data.detail.DetailRepository
-import info.free.scp.data.detail.parseTags
 import info.free.scp.data.reading.ReadingPositions
 import info.free.scp.data.reading.UserLibrary
 import info.free.scp.data.settings.AppSettings
 import info.free.scp.service.HttpManager
 import info.free.scp.util.normalizeLink
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -47,7 +47,11 @@ data class ReaderUiState(
     val previous: CatalogEntry? = null,
     val next: CatalogEntry? = null,
     /** 只对当前这篇生效的繁简切换。 */
-    val traditional: Boolean = false
+    val traditional: Boolean = false,
+    /** 作者写的样式；还没取到或没有网络时为 null。 */
+    val author: AuthorStyle? = null,
+    /** 当前用原版样式显示，而不是应用的统一样式。 */
+    val original: Boolean = false
 ) {
     val frame get() = ReaderFrame(title, entry, tags, previous, next)
 }
@@ -89,6 +93,12 @@ class ReaderViewModel(val link: String, initialTitle: String) : ViewModel() {
     val commentState = mutableComments.asStateFlow()
 
     private var loading: Job? = null
+    private var following: Job? = null
+
+    private val mutableHints = Channel<Unit>(Channel.CONFLATED)
+
+    /** 打开之后才发现作者设计了主题：不擅自换掉正在看的页面，提示一下。 */
+    val themeFound = mutableHints.receiveAsFlow()
 
     init {
         load()
@@ -96,34 +106,57 @@ class ReaderViewModel(val link: String, initialTitle: String) : ViewModel() {
 
     fun load(forceOnline: Boolean = false) {
         loading?.cancel()
-        mutableState.update { it.copy(content = ReaderContent.Loading) }
+        val ready = if (forceOnline) null else ArticleLoader.peek(link)
+        if (ready == null) mutableState.update { it.copy(content = ReaderContent.Loading) }
         loading = viewModelScope.launch {
-            coroutineScope {
-                val entry = async { CatalogRepository.byLink(link) }
-                val body = async { if (forceOnline) DetailRepository.loadOnline(link) else DetailRepository.load(link) }
-                val tags = async { CatalogRepository.tagsOf(link) }
-                val found = entry.await()
-                val previous = async { found?.let { CatalogRepository.previous(it) } }
-                val next = async { found?.let { CatalogRepository.next(it) } }
-                val title = found?.title ?: state.value.title
-                // 目录信息先到先用，正文到了再一起排版
-                mutableState.update { it.copy(title = title, entry = found) }
-                UserLibrary.recordOpened(link, title)
-                val result = body.await()
-                // 新文章可能还没进目录库，标签依次从目录、正文库、网络取
-                val shownTags = tags.await()
-                    .ifEmpty { parseTags((result as? DetailReadResult.Hit)?.tags) }
-                    .ifEmpty { if (found == null && result is DetailReadResult.Hit) DetailRepository.loadOnlineTags(link) else emptyList() }
-                mutableState.update {
-                    it.copy(
-                        content = contentOf(result),
-                        tags = shownTags,
-                        previous = previous.await(),
-                        next = next.await()
-                    )
-                }
+            val article = ready ?: ArticleLoader.load(link, forceOnline) { found ->
+                mutableState.update { it.copy(title = found?.title ?: it.title, entry = found) }
+            }
+            val title = article.entry?.title ?: state.value.title
+            UserLibrary.recordOpened(link, title)
+            val author = (if (forceOnline) AuthorStyles.fetch(link) else null) ?: state.value.author ?: AuthorStyles.cached(link)
+            mutableState.update {
+                it.copy(
+                    title = title, entry = article.entry, content = contentOf(article.result), tags = article.tags,
+                    previous = article.previous, next = article.next, author = author, original = prefersOriginal(author)
+                )
             }
         }
+    }
+
+    private fun prefersOriginal(author: AuthorStyle?): Boolean =
+        author != null && (AuthorStyles.choice(link) ?: (author.themed && AppSettings.state.value.reader.authorTheme))
+
+    /** 页面显示出来之后再做的事：补上作者样式，预取下一篇。换篇或离开时取消。 */
+    fun onShown() {
+        if (following?.isActive == true) return
+        following = viewModelScope.launch {
+            delay(800) // 让首屏和图片先走
+            if ((state.value.author == null || AuthorStyles.isStale(link)) && HttpManager.isOnline()) {
+                AuthorStyles.fetch(link)?.let { author ->
+                    val news = state.value.author == null && author.themed && AuthorStyles.choice(link) == null
+                    // 正在用原版样式看时不替换，免得页面重新加载
+                    if (!state.value.original) mutableState.update { it.copy(author = author) }
+                    if (news && AppSettings.state.value.reader.authorTheme) mutableHints.send(Unit)
+                }
+            }
+            state.value.next?.let { next ->
+                ArticleLoader.prefetch(next.link, state.value.traditional)
+                if (AuthorStyles.cached(next.link) == null && HttpManager.isOnline()) AuthorStyles.fetch(next.link)
+            }
+        }
+    }
+
+    /** 返回 false 表示原页面的样式取不到。 */
+    suspend fun setOriginal(original: Boolean): Boolean {
+        val author = state.value.author ?: if (original) AuthorStyles.fetch(link) ?: return false else null
+        AuthorStyles.choose(link, original)
+        mutableState.update { it.copy(author = author, original = original && author != null) }
+        return true
+    }
+
+    fun saveImageSizes(sizes: Map<String, Pair<Int, Int>>) {
+        viewModelScope.launch { ImageSizes.save(link, sizes) }
     }
 
     private fun contentOf(result: DetailReadResult): ReaderContent = when (result) {

@@ -47,6 +47,10 @@ Activity 自己处理旋转、分屏、折叠和日夜切换（见 Manifest 的 
 - `ReaderHtml.compose` 拼出整页 HTML，颜色、字号、行距、栏高写成 CSS 变量。样式和脚本在 `assets/reader/`，由 `shouldInterceptRequest` 在 `/__reader/` 下提供。页面 origin 是中分站，因此相对链接和图片正常。
 - 脚本通过 `addWebMessageListener("scpReader")` 发消息，只接受该 origin 的主框架。调整排版时只改 CSS 变量，不重新加载。
 - 应用动作用 `scp-reader://` 链接（标签、上下篇），其余链接由 `readerLinkTarget` 判断是打开文档还是交给浏览器。
+- `frame.css` 是应用自己的部分（页眉、页尾、浮窗），`reader.css` 是统一样式。原版样式不加载 `reader.css`，改用原站页面里的 `<style>`（`AuthorStyles` 取回并缓存），并搭出 Wikidot 的外层结构；`reader.js` 此时只做交互，不改结构。
+- `reader.js` 给项目信息、收容措施、对话、涂抹等结构加类名，只包裹，不改文字。长文切成若干 `.r-sec`，屏幕外的由 `content-visibility` 跳过排版，空闲时再逐段量出实际高度，进度才准确。
+- `ArticleLoader` 在内存里保留最近几篇和处理好的正文，并预取下一篇。图片、字体、样式表经 `ReaderResources` 走 `MediaCache`，和图片查看器共用一份磁盘缓存。
+- 性能数据和测量方法见[阅读页性能](reader-performance.md)。
 - 两栏随滚动收起和展开的规则在 `ReadingBarsPolicy`，进度换算在 `ReadingScroll`，都是纯逻辑，有测试。
 - 阅读位置存为“比例|时间|锚点”，换字号或换设备宽度后仍能回到原段落。
 - 渲染进程被系统回收时重新加载当前文章，应用不会跟着崩溃。

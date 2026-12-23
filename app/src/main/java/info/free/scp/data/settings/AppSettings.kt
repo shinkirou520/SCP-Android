@@ -23,7 +23,9 @@ data class ReaderStyle(
     val serif: Boolean = false,
     /** 正文最大行宽（px，等同 dp）。平板上避免一行过长。 */
     val maxWidth: Int = 720,
-    val traditional: Boolean = false
+    val traditional: Boolean = false,
+    /** 作者设计了主题的文章，默认用原版样式打开。 */
+    val authorTheme: Boolean = true
 )
 
 data class UiSettings(
@@ -42,6 +44,7 @@ object AppSettings {
     private const val KEY_LINE_HEIGHT = "detail_line_height"
     private const val KEY_SERIF = "detail_serif"
     private const val KEY_MAX_WIDTH = "detail_max_width"
+    private const val KEY_AUTHOR_THEME = "detail_author_theme"
     private const val CREDENTIALS_FILE = "credentials"
 
     val FONT_SIZES = 12..28
@@ -69,7 +72,8 @@ object AppSettings {
             lineHeight = prefs.getFloat(KEY_LINE_HEIGHT, 1.8f).coerceIn(LINE_HEIGHTS),
             serif = prefs.getBoolean(KEY_SERIF, false),
             maxWidth = prefs.getInt(KEY_MAX_WIDTH, 720).coerceIn(WIDTHS),
-            traditional = prefs.readHanzType() == SCPConstants.TRADITIONAL
+            traditional = prefs.readHanzType() == SCPConstants.TRADITIONAL,
+            authorTheme = prefs.getBoolean(KEY_AUTHOR_THEME, true)
         )
     )
 
@@ -84,6 +88,7 @@ object AppSettings {
             putFloat(KEY_LINE_HEIGHT, next.reader.lineHeight)
             putBoolean(KEY_SERIF, next.reader.serif)
             putInt(KEY_MAX_WIDTH, next.reader.maxWidth)
+            putBoolean(KEY_AUTHOR_THEME, next.reader.authorTheme)
             putHanzType(if (next.reader.traditional) SCPConstants.TRADITIONAL else SCPConstants.SIMPLE)
         }
     }
