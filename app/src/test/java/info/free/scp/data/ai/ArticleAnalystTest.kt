@@ -35,12 +35,12 @@ class ArticleAnalystTest {
         "/e" to "<p>戊文写了海里的鱼。</p>", "/f" to "<p>己文写了灯塔。</p>"
     )
     private val mentioned = mapOf(
-        "/a" to listOf(RelatedDoc("/a/offset/1", "本文第 2 页", 1, page = true), RelatedDoc("/gone", "没了", 2), RelatedDoc("/b", "乙", 1), RelatedDoc("/d", "丁", 1)),
+        "/a" to listOf(RelatedDoc("/gone", "没了", 2), RelatedDoc("/b", "乙", 1), RelatedDoc("/d", "丁", 1)),
         "/b" to listOf(RelatedDoc("/a", "甲", 3), RelatedDoc("/d", "丁", 1), RelatedDoc("/c", "丙", 2, contexts = listOf("海来自丙"))),
         "/c" to listOf(RelatedDoc("/e", "戊", 2), RelatedDoc("/f", "己", 1)),
         "/f" to listOf(RelatedDoc("/g", "庚", 1), RelatedDoc("/b", "乙", 1))
     )
-    private val analyst = ArticleAnalyst(AiClient(OkHttpClient()) { }, { link, _ -> mentioned[link].orEmpty() }) { pages[it] }
+    private val analyst = ArticleAnalyst(AiClient(OkHttpClient()) { }, { link, _ -> mentioned[link].orEmpty() }, { base -> if (base == "/a") listOf("/a/offset/1") else emptyList() }) { pages[it] }
     private val article = AnalysisArticle("/a", "甲", "<p>甲文里有一扇红色的门，门后是海。</p>")
 
     @After fun stop() = server.stop(0)
@@ -62,7 +62,8 @@ class ArticleAnalystTest {
         assertEquals("核对要用另外选的模型", listOf("test-model", "test-model", "check-model"), requests.map(::modelOf))
         assertEquals("check-model", result.checker)
         assertEquals("没能取到：没了", result.note)
-        assertTrue("分页不用挑，一定读", "B1 甲文第二页" in requests[1])
+        assertTrue("分页不用挑，一定读", "【B】《本文第 2 页》" in requests[1] && "B1 甲文第二页" in requests[1])
+        assertEquals(2, result.pages)
         assertFalse("分页不出现在候选里", "本文第 2 页" in requests[0])
         assertTrue("资料要进入请求", "A1 甲文里有一扇红色的门" in requests[1] && "C1 乙文提到了红色的门" in requests[1])
         assertEquals(listOf(Picked("/b", "乙", "门的来历")), result.picked)
@@ -106,7 +107,7 @@ class ArticleAnalystTest {
         assertTrue("告诉模型读过什么", "已经读过的相关文章：乙、丙" in requests[2])
         assertTrue("挑选和写作都要按深度来", Reach.DEEP.picking in requests[0] && Reach.DEEP.writing in requests[4])
         assertEquals(
-            List(4) { listOf(AnalysisStage.READING, AnalysisStage.PICKING) }.flatten() + listOf(AnalysisStage.THINKING, AnalysisStage.WRITING),
+            listOf(AnalysisStage.PAGES) + List(3) { listOf(AnalysisStage.PICKING, AnalysisStage.READING) }.flatten() + listOf(AnalysisStage.PICKING, AnalysisStage.THINKING, AnalysisStage.WRITING),
             stages
         )
     }
@@ -123,7 +124,7 @@ class ArticleAnalystTest {
 
     @Test fun numberOfArticlesIsUpToTheModel() {
         val many = (1..40).map { RelatedDoc("/m$it", "第 $it 篇", 1) }
-        val analyst = ArticleAnalyst(AiClient(OkHttpClient()) { }, { link, _ -> if (link == "/a") many else emptyList() }) { "<p>这一篇是 $it。</p>" }
+        val analyst = ArticleAnalyst(AiClient(OkHttpClient()) { }, { link, _ -> if (link == "/a") many else emptyList() }, { emptyList() }) { "<p>这一篇是 $it。</p>" }
         replies += 200 to (1..40).joinToString("\n") { "$it|有关" }
         replies += 200 to "- 第四十篇有它自己的名字。[[AO1|这一篇是 /m40]]"
         val result = runBlocking { analyst.analyse(config.copy(recheck = false), article, "速览", "概括", emptyList()) { } }
@@ -134,12 +135,61 @@ class ArticleAnalystTest {
     @Test fun stopsAtWhatTheModelCanRead() {
         val info = ModelInfo("test-model", maxInput = 36) // 折合 25 个字，本文加上乙就满了
         val small = config.copy(recheck = false, reach = Reach.DEEP, access = config.access.mapValues { it.value.copy(info = info) })
-        val analyst = ArticleAnalyst(AiClient(OkHttpClient()) { }, { link, _ -> mentioned[link].orEmpty().filter { !it.page } }) { pages[it] }
+        val analyst = ArticleAnalyst(AiClient(OkHttpClient()) { }, { link, _ -> mentioned[link].orEmpty() }, { emptyList() }) { pages[it] }
         replies += 200 to "2|门的来历"
         replies += 200 to "- 门是红色的。[[A1|一扇红色的门]]"
         val result = runBlocking { analyst.analyse(small, article, "速览", "概括", emptyList()) { } }
         assertEquals(listOf("乙"), result.picked.map { it.title })
         assertTrue(result.note!!, "没有再往下找" in result.note)
+    }
+
+    /** 五页的文章，每页只链接到下一页；目录里漏了最后一页，第 1 页还有另一个网址。 */
+    private fun fivePages(start: String): Pair<Analysis, List<String>> {
+        val site = (0..4).associate { "/x/offset/$it" to "<p>这是第 ${it + 1} 页的内容。</p><a href=\"https://scp-wiki-cn.wikidot.com/x/offset/${it + 1}\">继续</a>" } +
+            ("/x" to "<p>这是第 1 页的内容。</p><a href=\"https://scp-wiki-cn.wikidot.com/x/offset/1\">继续</a>")
+        val loaded = java.util.Collections.synchronizedList(ArrayList<String>())
+        val analyst = ArticleAnalyst(AiClient(OkHttpClient()) { }, { _, _ -> emptyList() }, { listOf("/x/offset/0", "/x/offset/1", "/x/offset/2") }) { link ->
+            loaded += link
+            site[link] ?: ""
+        }
+        replies += 200 to "- 最后一页有内容。[[E1|这是第 5 页的内容]]"
+        val page = AnalysisArticle(start, "五页的文章", site.getValue(start))
+        return runBlocking { analyst.analyse(config.copy(recheck = false), page, "速览", "概括", emptyList()) { } } to loaded
+    }
+
+    @Test fun readsEveryPageWhenEachOnlyLinksToTheNext() {
+        val (result, loaded) = fivePages("/x")
+        assertEquals(5, result.pages)
+        val request = requests.single()
+        assertTrue(request, listOf("A1 这是第 1 页", "B1 这是第 2 页", "C1 这是第 3 页", "D1 这是第 4 页", "E1 这是第 5 页").all { it in request })
+        assertEquals("/x/offset/4", result.claims.single().citations.single().link)
+        assertEquals("每个网址只取一次", loaded.distinct(), loaded)
+        assertEquals("最后一页之后是空的，不算没取到", null, result.note)
+    }
+
+    @Test fun startingInTheMiddleReadsTheWholeArticle() {
+        val (result, _) = fivePages("/x/offset/2")
+        assertEquals(5, result.pages)
+        assertTrue("正在读的这页是 A，其余按页码", listOf("A1 这是第 3 页", "B1 这是第 1 页", "C1 这是第 2 页", "D1 这是第 4 页").all { it in requests.single() })
+    }
+
+    @Test fun pickedArticlesAreReadWhole() {
+        val site = mapOf("/y" to "<p>乙的第一页。</p><a href='/y/offset/1'>下</a>", "/y/offset/1" to "<p>乙的第二页。</p><a href='/y/offset/2'>下</a>", "/y/offset/2" to "<p>乙的第三页。</p>")
+        val analyst = ArticleAnalyst(AiClient(OkHttpClient()) { }, { link, _ -> if (link == "/a") listOf(RelatedDoc("/y", "乙", 1)) else emptyList() }, { emptyList() }) { site[it] }
+        replies += 200 to "1|前情"
+        replies += 200 to "- 门是红色的。[[A1|一扇红色的门]]"
+        val result = runBlocking { analyst.analyse(config.copy(recheck = false), article, "速览", "概括", emptyList()) { } }
+        assertTrue("【D】《乙（第 3 页）》" in requests[1] && "D1 乙的第三页" in requests[1])
+        assertEquals("一篇只算一篇", listOf("乙"), result.picked.map { it.title })
+        assertEquals(1, result.pages)
+    }
+
+    @Test fun recognisesEveryWayOfPaging() {
+        assertEquals(listOf(1, 1, 4, 2, 3, 3), listOf("/x", "/x/offset/0", "/x/offset/3", "/x/offset/01", "/x/p/3", "/x/offset/1/page3_limit/1").map(ArticlePages::number))
+        assertEquals(setOf("/x"), listOf("/x", "/x/offset/3", "/x/p/2", "/x/offset/1/page3_limit/1").map(ArticlePages::base).toSet())
+        assertEquals("/fragment:x/other", ArticlePages.base("/fragment:x/other"))
+        val html = "<a href='/x/offset/01'>1</a><a onclick=\"go('/X/offset/2')\">2</a><a href='/x/order/rating'>排序</a><a href='/x-2/offset/5'>别的文章</a><a href='/x/offset/1/page2_limit/1#a'>节</a>"
+        assertEquals(listOf("/x/offset/01", "/x/offset/2", "/x/offset/1/page2_limit/1"), ArticlePages.linked(html, "/x"))
     }
 
     @Test fun neverChecksWithAModelTheUserDidNotChoose() {
@@ -176,7 +226,7 @@ class ArticleAnalystTest {
 
     @Test fun picturesOnlyArticlesAreRefusedBeforeAnyRequest() {
         try {
-            runBlocking { analyst.analyse(config, article.copy(html = "<img src='a.png'>"), "速览", "概括", emptyList()) { } }
+            runBlocking { analyst.analyse(config, article.copy(link = "/pictures", html = "<img src='a.png'>"), "速览", "概括", emptyList()) { } }
             org.junit.Assert.fail()
         } catch (expected: AiException) {
             assertEquals(0, requests.size)

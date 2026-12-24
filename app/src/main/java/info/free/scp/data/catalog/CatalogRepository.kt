@@ -91,6 +91,10 @@ object CatalogRepository {
     suspend fun tagsOf(link: String): List<String> =
         query(emptyList()) { if (hasTags) counts(sql.tagsOf(link)).map { it.name } else emptyList() }
 
+    /** 以 [base] 开头的下级链接，多数是文章的分页。 */
+    suspend fun pagesOf(base: String): List<String> =
+        query(emptyList()) { if (hasPages) counts(sql.pagesOf(base)).map { it.name } else emptyList() }
+
     /** 智能搜索用：符合条件的链接和评分。旧目录库没有标签和页面表时为空。 */
     suspend fun ratingsByTag(tag: String): Map<String, Int> = ratings { sql.ratingsByTag(tag) }
     suspend fun ratingsByTitle(word: String): Map<String, Int> = ratings { sql.ratingsByTitle(word) }

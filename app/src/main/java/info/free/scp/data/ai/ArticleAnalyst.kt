@@ -1,5 +1,6 @@
 package info.free.scp.data.ai
 
+import info.free.scp.data.catalog.CatalogRepository
 import info.free.scp.data.detail.DetailReadResult
 import info.free.scp.data.detail.DetailRepository
 import info.free.scp.data.detail.fileKey
@@ -17,7 +18,7 @@ import java.io.File
 import java.io.IOException
 
 enum class AnalysisStage(val label: String) {
-    PICKING("正在挑选相关文章"), READING("正在读取相关文章"), THINKING("正在思考"), WRITING("正在写"), CHECKING("正在逐条核对引文")
+    PAGES("正在读取本文的各页"), PICKING("正在挑选相关文章"), READING("正在读取相关文章"), THINKING("正在思考"), WRITING("正在写"), CHECKING("正在逐条核对引文")
 }
 
 /** 正在读的这一篇。 */
@@ -26,21 +27,69 @@ data class AnalysisArticle(val link: String, val title: String, val html: String
 /** [read] 是已经读了几篇相关文章。 */
 data class AnalysisProgress(val stage: AnalysisStage, val sections: List<Section> = emptyList(), val read: Int = 0)
 
-/** 一次分析要用的全部资料，以及它们是怎么来的。 */
-data class Material(val docs: List<SourceDoc>, val picked: List<Picked>, val usage: AiUsage, val notes: List<String>)
+/** 一次分析要用的全部资料，以及它们是怎么来的。[pages] 是读到的本文页数。 */
+data class Material(val docs: List<SourceDoc>, val pages: Int, val picked: List<Picked>, val usage: AiUsage, val notes: List<String>)
 
 /** 挑选资料、提问、核对，一次分析的全过程。 */
 class ArticleAnalyst internal constructor(
     private val client: AiClient = AiClient(),
     private val candidates: suspend (String, String) -> List<RelatedDoc> = RelatedPicker::candidates,
-    private val load: suspend (String) -> String? = { (DetailRepository.load(it) as? DetailReadResult.Hit)?.html }
+    private val catalogued: suspend (String) -> List<String> = CatalogRepository::pagesOf,
+    private val load: suspend (String) -> String? = {
+        when (val result = DetailRepository.load(it)) {
+            is DetailReadResult.Hit -> result.html
+            DetailReadResult.Missing, DetailReadResult.NotFound -> "" // 确实没有内容，和没取到不同
+            DetailReadResult.Failed -> null
+        }
+    }
 ) {
     suspend fun related(article: AnalysisArticle): List<RelatedDoc> = candidates(article.link, article.html)
+
+    /** 不联网能看出来的分页情况。 */
+    suspend fun isPaged(article: AnalysisArticle): Boolean = withContext(Dispatchers.Default) {
+        val base = ArticlePages.base(article.link)
+        base != normalizeLink(article.link) || otherPages(article.html, base).isNotEmpty()
+    }
+
+    private suspend fun otherPages(html: String, base: String): List<String> =
+        catalogued(base).filter { ArticlePages.base(it) == base } + ArticlePages.linked(html, base)
+
+    /**
+     * 从任意一页出发找齐整篇文章，按页码排列。很多文章每页只链接到下一页，目录里的记录也偶有遗漏，
+     * 所以两样都用，并且顺着新读到的页继续找。有的页换个网址内容相同，只留一份。
+     */
+    private suspend fun whole(link: String, html: String, onMissing: (ArticlePage) -> Unit): List<ArticlePage> = withContext(Dispatchers.Default) {
+        val base = ArticlePages.base(link)
+        val expected = otherPages(html, base)
+        val found = arrayListOf(ArticlePage(normalizeLink(link), html))
+        val seen = hashSetOf(found.single().link)
+        val texts = hashSetOf(textOf(html))
+        val failed = ArrayList<ArticlePage>()
+        var next = expected + base
+        while (true) {
+            val (pages, lost) = fetch(next.filter(seen::add)).partition { !it.second.isNullOrEmpty() }
+            // 最后一页有时还留着“下一页”，点过去是空的，不算没取到
+            lost.filter { it.second == null || it.first in expected }.mapTo(failed) { ArticlePage(it.first, "") }
+            val fresh = pages.map { ArticlePage(it.first, it.second.orEmpty()) }.filter { texts.add(textOf(it.html)) }
+            if (fresh.isEmpty()) break
+            found += fresh
+            next = fresh.flatMap { ArticlePages.linked(it.html, base) }
+        }
+        failed.filter { page -> found.none { it.number == page.number } }.forEach(onMissing)
+        found.sortedBy { it.number }
+    }
+
+    private fun textOf(html: String): String = SourceText.paragraphs(html).joinToString("\n").ifEmpty { html }
+
+    private suspend fun fetch(links: List<String>): List<Pair<String, String?>> = coroutineScope {
+        val gate = Semaphore(3)
+        links.map { link -> async { link to gate.withPermit { load(link) } } }.awaitAll()
+    }
 
     fun length(article: AnalysisArticle): Int = SourceText.paragraphs(article.html).sumOf { it.length }
 
     /**
-     * 后续分页全部读入，其余由模型按 [request] 挑选。篇数没有规定：浅度只问一轮，深度在读过的文章里接着找，
+     * 本文和挑中的文章都读入全部分页。相关文章由模型按 [request] 挑选，篇数没有规定：浅度只问一轮，深度在读过的文章里接着找，
      * 直到模型说够了，或者资料达到模型一次能读的长度。
      */
     suspend fun gather(config: AiConfig, article: AnalysisArticle, request: String, onProgress: (AnalysisProgress) -> Unit): Material {
@@ -60,15 +109,6 @@ class ArticleAnalyst internal constructor(
             return true
         }
 
-        suspend fun read(wanted: List<RelatedDoc>): List<Pair<RelatedDoc, String>> {
-            if (wanted.isEmpty()) return emptyList()
-            onProgress(AnalysisProgress(AnalysisStage.READING, read = picked.size))
-            val gate = Semaphore(3)
-            val found = coroutineScope { wanted.map { doc -> async { doc to gate.withPermit { load(doc.link) } } }.awaitAll() }
-            found.filter { it.second == null }.mapTo(missing) { it.first.title }
-            return found.mapNotNull { (doc, html) -> html?.let { doc to it } }
-        }
-
         suspend fun pick(from: List<RelatedDoc>): List<Pair<RelatedDoc, String>> {
             if (from.isEmpty()) return emptyList()
             onProgress(AnalysisProgress(AnalysisStage.PICKING, read = picked.size))
@@ -80,28 +120,47 @@ class ArticleAnalyst internal constructor(
             return RelatedPicker.parse(reply.text, offered) ?: emptyList<Pair<RelatedDoc, String>>().also { notes += "模型没有按格式挑选相关文章" }
         }
 
-        add(article.link, article.title, article.html)
-        val first = related(article)
-        val pages = read(first.filter { it.page })
-        val cut = pages.filterNot { (doc, html) -> add(doc.link, doc.title, html, page = true) }
-        if (cut.isNotEmpty()) notes += "本文超过了模型一次能读的长度，没有读：${cut.joinToString("、") { it.first.title }}"
+        fun titled(title: String, page: ArticlePage, all: List<ArticlePage>) = if (all.size > 1) "$title（第 ${page.number} 页）" else title
+
+        val self = normalizeLink(article.link)
+        if (isPaged(article)) onProgress(AnalysisProgress(AnalysisStage.PAGES))
+        val pages = whole(self, article.html) { missing += "本文第 ${it.number} 页" }
+        if (withContext(Dispatchers.Default) { pages.all { SourceText.paragraphs(it.html).isEmpty() } }) {
+            throw AiException("这篇文章的正文里没有文字，可能只有图片，没法分析")
+        }
+        // 正在读的这一页编号总是 A，其余按页码顺序
+        add(self, titled(article.title, pages.first { it.link == self }, pages), article.html)
+        val cut = pages.filter { it.link != self }.filterNot { add(it.link, "本文第 ${it.number} 页", it.html, page = true) }
+        if (cut.isNotEmpty()) notes += "本文超过了模型一次能读的长度，没有读：第 ${cut.joinToString("、") { "${it.number}" }} 页"
+        val own = docs.size
         // 不知道模型能读多长时，相关文章保守一些；正文不受影响
         if (capacity == null) room = room.coerceAtMost(UNKNOWN_LIMIT)
 
-        // 后面几页里提到的文章也是候选
-        var pool = if (pages.isEmpty()) first else candidates(article.link, article.html + pages.joinToString("") { it.second })
-        val seen = hashSetOf(normalizeLink(article.link))
+        var pool = candidates(self, pages.joinToString("") { it.html })
+        val seen = hashSetOf(ArticlePages.base(self))
         while (true) {
             // 问过没挑的不再问
-            val chosen = pick(pool.filter { !it.page && seen.add(it.link) })
-            val reasons = chosen.associate { it.first.link to it.second }
-            val fresh = read(chosen.map { it.first })
-            val left = fresh.filterNot { (doc, html) ->
-                add(doc.link, doc.title, html).also { if (it) picked += Picked(doc.link, doc.title, reasons.getValue(doc.link)) }
+            val chosen = pick(pool.filter { seen.add(it.link) })
+            if (chosen.isNotEmpty()) onProgress(AnalysisProgress(AnalysisStage.READING, read = picked.size))
+            val loaded = fetch(chosen.map { it.first.link }).toMap()
+            val fresh = ArrayList<Pair<RelatedDoc, String>>()
+            val left = ArrayList<String>()
+            for ((doc, reason) in chosen) {
+                val html = loaded[doc.link]
+                if (html.isNullOrEmpty()) {
+                    missing += doc.title
+                    continue
+                }
+                val all = whole(doc.link, html) { missing += "${doc.title}（第 ${it.number} 页）" }
+                val unread = all.filterNot { add(it.link, titled(doc.title, it, all), it.html) }
+                if (unread.size < all.size) picked += Picked(doc.link, doc.title, reason)
+                unread.mapTo(left) { titled(doc.title, it, all) }
+                fresh += doc to all.joinToString("") { it.html }
+                onProgress(AnalysisProgress(AnalysisStage.READING, read = picked.size))
             }
-            if (left.isNotEmpty()) notes += "资料已经达到模型一次能读的长度，没有读：${left.joinToString("、") { it.first.title }}"
+            if (left.isNotEmpty()) notes += "资料已经达到模型一次能读的长度，没有读：${left.joinToString("、")}"
             if (!config.reach.follow || fresh.isEmpty()) break
-            val next = fresh.flatMap { (doc, html) -> candidates(doc.link, html) }.filter { !it.page && it.link !in seen }
+            val next = fresh.flatMap { (doc, html) -> candidates(doc.link, html) }.filter { it.link !in seen }
             if (next.isEmpty()) break
             if (room <= 0) {
                 notes += "资料已经达到模型一次能读的长度，没有再往下找"
@@ -113,7 +172,7 @@ class ArticleAnalyst internal constructor(
         }
         if (missing.isNotEmpty()) notes += "没能取到：${missing.joinToString("、")}"
         docs.filter { it.shortened }.takeIf { it.isNotEmpty() }?.let { long -> notes += "篇幅过长，只用了开头部分：${long.joinToString("、") { it.title }}" }
-        return Material(docs, picked, usage, notes.toList())
+        return Material(docs, own, picked, usage, notes.toList())
     }
 
     private fun source(index: Int, link: String, title: String, html: String, limit: Int, page: Boolean): SourceDoc {
@@ -131,7 +190,6 @@ class ArticleAnalyst internal constructor(
         history: List<Analysis>,
         onProgress: (AnalysisProgress) -> Unit
     ): Analysis {
-        if (length(article) == 0) throw AiException("这篇文章的正文里没有文字，可能只有图片，没法分析")
         val material = gather(config, article, request, onProgress)
         val docs = material.docs
         val level = config.level(config.analysisEffort)
@@ -178,7 +236,7 @@ class ArticleAnalyst internal constructor(
         return Analysis(
             label, kept, rejected, docs.map { it.title }, config.current.model, rechecked,
             usage.input, usage.output, note.joinToString("；").ifEmpty { null }, material.picked,
-            checker?.current?.model?.takeIf { verdicts.isNotEmpty() }
+            checker?.current?.model?.takeIf { verdicts.isNotEmpty() }, material.pages
         )
     }
 

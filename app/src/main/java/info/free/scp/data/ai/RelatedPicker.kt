@@ -1,41 +1,31 @@
 package info.free.scp.data.ai
 
 import info.free.scp.data.catalog.CatalogRepository
-import info.free.scp.util.normalizeLink
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-/**
- * 文章里提到的另一篇。[about] 是目录里的标签和摘要，[contexts] 是提到它的原句，都用来判断值不值得读。
- * [page] 表示它是同一篇的后续分页，不用挑，一定会读。
- */
-data class RelatedDoc(
-    val link: String, val title: String, val count: Int, val about: String = "", val contexts: List<String> = emptyList(), val page: Boolean = false
-)
+/** 文章里提到的另一篇。[about] 是目录里的标签和摘要，[contexts] 是提到它的原句，都用来判断值不值得读。 */
+data class RelatedDoc(val link: String, val title: String, val count: Int, val about: String = "", val contexts: List<String> = emptyList())
 
 /** 由模型从候选里挑选要读的文章。它只能回答候选的序号，不会挑出不存在的文章。 */
 internal object RelatedPicker {
     private const val CONTEXTS = 2
     private const val AROUND = 40
 
-    /** 目录里有的才算候选；自己的分页（`/scp-6000/offset/1`）目录里没有，也算。提到次数多的在前。 */
+    /** 目录里有的才算候选，本文自己的分页不算。指向某一页的链接归到那篇文章。提到次数多的在前。 */
     suspend fun candidates(link: String, html: String): List<RelatedDoc> = withContext(Dispatchers.Default) {
-        val mentions = SourceText.mentions(html, link)
-        val own = normalizeLink(link) + "/"
-        val known = CatalogRepository.byLinks(mentions.map { it.link }).associateBy { it.link }
+        val own = ArticlePages.base(link)
+        val mentions = SourceText.mentions(html, link).filter { ArticlePages.base(it.link) != own }
+        val known = CatalogRepository.byLinks(mentions.flatMap { listOf(ArticlePages.base(it.link), it.link) }.distinct()).associateBy { it.link }
         val paragraphs = SourceText.paragraphs(html)
-        val (pages, others) = mentions.partition { it.link.startsWith(own) }
-        pages.mapNotNull { page ->
-            val number = page.link.substringAfter("/offset/", "").toIntOrNull() ?: return@mapNotNull null
-            number to RelatedDoc(page.link, "本文第 ${number + 1} 页", page.count, page = true)
-        }.sortedBy { it.first }.map { it.second } + others.filter { it.link in known }.map { mention ->
-            val entry = known.getValue(mention.link)
-            val tags = CatalogRepository.tagsOf(mention.link).joinToString("、")
+        mentions.groupBy { mention -> ArticlePages.base(mention.link).takeIf { it in known } ?: mention.link }.filterKeys { it in known }.map { (target, same) ->
+            val entry = known.getValue(target)
+            val tags = CatalogRepository.tagsOf(target).joinToString("、")
             RelatedDoc(
-                mention.link, entry.title, mention.count, listOf(tags, entry.snippet.orEmpty().trim()).filter { it.isNotBlank() }.joinToString("。"),
-                contexts(paragraphs, mention)
+                target, entry.title, same.sumOf { it.count }, listOf(tags, entry.snippet.orEmpty().trim()).filter { it.isNotBlank() }.joinToString("。"),
+                same.flatMap { contexts(paragraphs, it) }.distinct().take(CONTEXTS)
             )
-        }
+        }.sortedByDescending { it.count }
     }
 
     internal fun contexts(paragraphs: List<String>, mention: LinkMention): List<String> {

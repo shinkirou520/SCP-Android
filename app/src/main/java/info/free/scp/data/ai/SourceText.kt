@@ -15,7 +15,7 @@ data class SourceDoc(
     val paragraphs: List<String>,
     /** 篇幅太长，只取了开头。 */
     val shortened: Boolean = false,
-    /** 正在读的文章的后续分页。 */
+    /** 正在读的文章的另一页。 */
     val page: Boolean = false
 ) {
     val length: Int get() = paragraphs.sumOf { it.length }

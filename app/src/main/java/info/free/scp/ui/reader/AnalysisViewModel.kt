@@ -33,6 +33,8 @@ data class AnalysisUiState(
     /** 文中提到几篇别的文章；还在整理时为 null。 */
     val related: Int? = null,
     val length: Int = 0,
+    /** 文章分成多页，[length] 和 [related] 只是当前这一页的。 */
+    val paged: Boolean = false,
     val items: List<Analysis> = emptyList(),
     val running: Running? = null,
     val failure: Failure? = null
@@ -57,10 +59,11 @@ class AnalysisViewModel internal constructor(
         if (prepared == article) return
         prepared = article
         viewModelScope.launch {
-            val related = analyst.related(article).count { !it.page }
+            val related = analyst.related(article).size
+            val paged = analyst.isPaged(article)
             val length = withContext(Dispatchers.Default) { analyst.length(article) }
             val saved = store.load(article.link)
-            mutableState.update { state -> state.copy(related = related, length = length, items = saved.ifEmpty { state.items }) }
+            mutableState.update { state -> state.copy(related = related, length = length, paged = paged, items = saved.ifEmpty { state.items }) }
         }
     }
 

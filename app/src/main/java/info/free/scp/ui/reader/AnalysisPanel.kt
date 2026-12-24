@@ -237,6 +237,7 @@ private fun requestOf(label: String) = AnalysisTask.entries.firstOrNull { it.lab
 /** 这次会用到哪些资料。相关文章由模型挑选，用户只决定分析多深。 */
 @Composable
 private fun Sources(state: AnalysisUiState, reach: Reach, onReach: (Reach) -> Unit) {
+    val size = if (state.paged) "本文分成多页，会全部读入。这一页约 ${lengthLabel(state.length)}" else "本文约 ${lengthLabel(state.length)}"
     val scheme = MaterialTheme.colorScheme
     OutlinedPanel(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(top = 12.dp, bottom = 12.dp)) {
@@ -244,8 +245,8 @@ private fun Sources(state: AnalysisUiState, reach: Reach, onReach: (Reach) -> Un
             Text(
                 when (state.related) {
                     null -> "正在整理"
-                    0 -> "本文约 ${lengthLabel(state.length)}，没有提到其他文章"
-                    else -> "本文约 ${lengthLabel(state.length)}，提到 ${state.related} 篇其他文章，由 AI 挑选要读的"
+                    0 -> "${size}，没有提到其他文章"
+                    else -> "${size}，提到 ${state.related} 篇其他文章，由 AI 挑选要读的"
                 },
                 Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant
             )
@@ -305,6 +306,7 @@ private fun AnalysisCard(item: Analysis, actions: AnalysisActions, onRemove: () 
             }
             Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(checkSummary(item), style = MaterialTheme.typography.bodySmall, color = scheme.primary)
+                if (item.pages > 1) Text("读了本文 ${item.pages} 页", style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
                 if (item.sections.isEmpty()) Text("这次的结论都没有通过核对，可以重新分析，或调高思考强度。", style = MaterialTheme.typography.bodyMedium)
                 Sections(item.sections, actions.onCitation)
                 if (item.picked.isNotEmpty()) PickedDocs(item.picked, actions.onDocument)

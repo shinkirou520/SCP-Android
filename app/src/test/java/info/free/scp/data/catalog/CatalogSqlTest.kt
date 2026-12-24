@@ -115,9 +115,16 @@ class CatalogSqlTest {
     }
 
     @Test
+    fun findsThePagesOfAnArticle() {
+        val pages = rows(sql.pagesOf("/scp-6500")) { getString("name") }
+        assertTrue(pages.toString(), pages.size == 9 && "/scp-6500/offset/9" in pages)
+        assertTrue(rows(sql.pagesOf("/scp-650")) { getString("name") }.isEmpty())
+    }
+
+    @Test
     fun hotQueriesUseIndexes() {
         val entry = entries(sql.byLink("/scp-173")).single()
-        listOf(sql.byLink("/scp-173"), sql.next(entry), sql.previous(entry), sql.entries(Category.SERIES, "3"), sql.byTag("原创"))
+        listOf(sql.byLink("/scp-173"), sql.next(entry), sql.previous(entry), sql.entries(Category.SERIES, "3"), sql.byTag("原创"), sql.pagesOf("/scp-6500"))
             .forEach { query ->
                 val plan = rows(SqlQuery("EXPLAIN QUERY PLAN " + query.sql, *query.args.toTypedArray())) { getString("detail") }
                 assertTrue(plan.joinToString(), plan.none { it.startsWith("SCAN") })
