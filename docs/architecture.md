@@ -69,6 +69,8 @@ Activity 自己处理旋转、分屏、折叠和日夜切换（见 Manifest 的 
 
 应用没有自己的后端，也不使用原项目的接口。中文站改版时，要改的是 `SitePage`、`FeedParser`、`CommentParser` 和 `AuthorStyle.parse`。
 
+讨论串第二页起走网站自己的翻页接口 `/ajax-module-connector.php`，网址后面加 `/p/2` 返回的仍是第一页。先用登录状态取到第一页，才会去取后面几页。
+
 | 页面 | 用途 |
 | --- | --- |
 | `/{文章}` | 正文、标题、标签、作者样式、讨论区入口 |

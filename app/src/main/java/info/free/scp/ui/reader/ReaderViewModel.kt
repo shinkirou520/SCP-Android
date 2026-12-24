@@ -70,7 +70,10 @@ sealed interface CommentState {
         val page: Int,
         val pages: Int,
         val url: String,
-        val loadingMore: Boolean = false
+        val total: Int? = null,
+        val loadingMore: Boolean = false,
+        /** 下一页没取到，等用户点重试。 */
+        val moreFailed: Boolean = false
     ) : CommentState
 }
 
@@ -93,6 +96,7 @@ class ReaderViewModel(val link: String, initialTitle: String) : ViewModel() {
     val commentState = mutableComments.asStateFlow()
 
     private var loading: Job? = null
+    private var commenting: Job? = null
     private var following: Job? = null
 
     private val mutableHints = Channel<Unit>(Channel.CONFLATED)
@@ -191,12 +195,13 @@ class ReaderViewModel(val link: String, initialTitle: String) : ViewModel() {
     fun loadComments() {
         if (mutableComments.value is CommentState.Loading) return
         mutableComments.value = CommentState.Loading
-        viewModelScope.launch {
+        commenting?.cancel()
+        commenting = viewModelScope.launch {
             mutableComments.value = when (val result = comments.load(link)) {
                 CommentResult.None -> CommentState.None
                 is CommentResult.NeedsLogin -> CommentState.NeedsLogin(result.threadUrl)
                 is CommentResult.Failed -> CommentState.Failed(result.reason)
-                is CommentResult.Loaded -> CommentState.Loaded(result.comments, 1, result.pages, result.threadUrl)
+                is CommentResult.Loaded -> CommentState.Loaded(result.comments, 1, result.pages, result.threadUrl, result.total)
             }
         }
     }
@@ -204,12 +209,14 @@ class ReaderViewModel(val link: String, initialTitle: String) : ViewModel() {
     fun loadMoreComments() {
         val current = mutableComments.value as? CommentState.Loaded ?: return
         if (current.loadingMore || current.page >= current.pages) return
-        mutableComments.value = current.copy(loadingMore = true)
-        viewModelScope.launch {
+        mutableComments.value = current.copy(loadingMore = true, moreFailed = false)
+        commenting = viewModelScope.launch {
             val more = comments.loadPage(current.url, current.page + 1)
             mutableComments.value = if (more is CommentResult.Loaded) {
-                current.copy(comments = current.comments + more.comments, page = current.page + 1, loadingMore = false)
-            } else current.copy(loadingMore = false)
+                current.copy(
+                    comments = current.comments + more.comments, page = current.page + 1, pages = maxOf(current.page + 1, more.pages), moreFailed = false
+                )
+            } else current.copy(moreFailed = true)
         }
     }
 }
