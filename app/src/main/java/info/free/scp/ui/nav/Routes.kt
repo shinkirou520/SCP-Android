@@ -37,6 +37,7 @@ sealed interface Route : NavKey {
     @Serializable data class LikeBox(val boxId: Int, val name: String) : Route { override val pane get() = Pane.LIST }
 
     @Serializable data object Settings : Route
+    @Serializable data object AiSettings : Route
     @Serializable data object Data : Route
     @Serializable data object About : Route
     @Serializable data object Discover : Route
@@ -44,9 +45,11 @@ sealed interface Route : NavKey {
     @Serializable data class DraftEdit(val id: Int) : Route
     @Serializable data object WebLogin : Route
 
-    /** [visit] 让同一篇文章可以在返回栈里出现多次（文中互相链接时）。 */
+    /** [visit] 让同一篇文章可以在返回栈里出现多次（文中互相链接时）。[quote] 是打开后要跳到的那句原文。 */
     @Serializable
-    data class Reader(val link: String, val title: String = "", val visit: String = UUID.randomUUID().toString()) : Route {
+    data class Reader(
+        val link: String, val title: String = "", val visit: String = UUID.randomUUID().toString(), val quote: String = ""
+    ) : Route {
         override val pane get() = Pane.READER
     }
 }

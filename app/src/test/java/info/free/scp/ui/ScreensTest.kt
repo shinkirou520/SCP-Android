@@ -12,16 +12,25 @@ import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performImeAction
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
 import androidx.core.view.children
 import androidx.test.core.app.ActivityScenario
 import com.github.takahirom.roborazzi.ExperimentalRoborazziApi
 import com.github.takahirom.roborazzi.captureScreenRoboImage
+import com.sun.net.httpserver.HttpServer
 import info.free.scp.MainActivity
 import info.free.scp.Startup
+import info.free.scp.data.ai.AiAccess
+import info.free.scp.data.ai.AiProvider
+import info.free.scp.data.ai.AiSettings
+import info.free.scp.data.ai.KeyBox
 import info.free.scp.db.DetailDatabase
 import info.free.scp.ui.reader.ReaderWebView
 import org.json.JSONObject
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -34,6 +43,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.GraphicsMode
 import java.io.File
+import java.net.InetSocketAddress
 
 /**
  * 用真实的应用和内置目录库走一遍主要页面，加 `-Pscreenshots` 时截图。
@@ -76,17 +86,89 @@ class ScreensTest {
     fun walkThroughEveryLayout() {
         rule.waitUntil(30_000) { Startup.ready.value }
         seedArticle()
+        AiSettings.box = object : KeyBox {
+            override fun seal(text: String) = "sealed:$text"
+            override fun open(sealed: String) = sealed.removePrefix("sealed:")
+        }
         launch("phone", "w411dp-h891dp-notnight-xhdpi") { phone("SCP-CN-002") }
         launch("night", "w411dp-h891dp-night-xhdpi") { phone("SCP-CN-003") }
         launch("tablet", "w1280dp-h800dp-notnight-xhdpi", ::tablet)
         launch("tablet-night", "w800dp-h1280dp-night-xhdpi", ::tablet)
     }
 
-    /** 只有 SCP-CN-002 有离线正文，其余文档走“加载失败”。 */
+    /** 只有 SCP-CN-002 和它链接的 SCP-173 有离线正文，其余文档走“加载失败”。 */
     private fun seedArticle() {
         DetailDatabase.ready = true
         checkNotNull(DetailDatabase.getInstance()).openHelper.writableDatabase.execSQL(
-            "INSERT INTO scp_detail (link, detail, not_found, tags) VALUES ('/scp-cn-002', ?, 0, 'safe')", arrayOf(ARTICLE))
+            "INSERT INTO scp_detail (link, detail, not_found, tags) VALUES ('/scp-cn-002', ?, 0, 'safe'), ('/scp-173', ?, 0, 'euclid')",
+            arrayOf(ARTICLE, "<div id=\"page-content\"><p>雕像的收容记录。</p></div>"))
+    }
+
+    /** 冒充服务商的本地服务器，按提示词里的标记决定回什么。请求走的是应用真正的网络代码。 */
+    private val service = HttpServer.create(InetSocketAddress("localhost", 0), 0).apply {
+        createContext("/") { exchange ->
+            val prompt = exchange.requestBody.readBytes().decodeToString()
+            fun answer(status: Int, body: String) {
+                val bytes = body.toByteArray()
+                exchange.sendResponseHeaders(status, bytes.size.toLong())
+                exchange.responseBody.use { it.write(bytes) }
+            }
+            if (exchange.requestURI.path == "/models") {
+                return@createContext answer(200, """{"data":[{"id":"demo-large","created":3},{"id":"demo-small","created":2},{"id":"demo-embedding","created":1}]}""")
+            }
+            if ("\"reasoning_effort\":\"unknown\"" in prompt && "demo-small" in prompt) return@createContext answer(400, """{"error":{"message":"Unsupported value:
+                reasoning_effort 'unknown' with demo-small. Supported values are: 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', and 'max'."}}""".replace(Regex("\\s+"), " "))
+            if ("\"reasoning_effort\":\"unknown\"" in prompt) return@createContext answer(400, """{"error":{"message":"Unsupported value: 'reasoning_effort'
+                does not support 'unknown' with demo-large. Supported values are: 'low', 'medium', 'high', and 'xhigh'."}}""".replace(Regex("\\s+"), " "))
+            val text = when {
+                "<待核对>" in prompt -> "1|支持\n2|支持\n3|支持\n4|不支持|原文没有写是谁做的\n5|支持"
+                "<标签表>" in prompt -> "标签：逆模因\n关键词：遗忘、记不住\n编号：SCP-055"
+                "提到它的原句" in prompt -> "1|文中直接链接到它，说明两者的关系"
+                "<候选>" in prompt -> "1|标签是逆模因，摘要提到没有人能记住它的样子\n2|标签和“看过就忘”相符\n3|同样属于逆模因，摘要里提到记忆消失"
+                else -> ANSWER
+            }
+            answer(200, """data: {"choices":[{"delta":{"content":${JSONObject.quote(text)}}}],"usage":{"prompt_tokens":12840,"completion_tokens":932}}""")
+        }
+        start()
+    }
+
+    @After fun stopService() = service.stop(0)
+
+    private fun connectAi() {
+        AiSettings.update { copy(provider = AiProvider.OPENAI) }
+        assertTrue(AiSettings.setAccess(AiProvider.OPENAI, AiAccess("test-key-for-screens", "http://localhost:${service.address.port}", "")))
+    }
+
+    private fun analyse(entry: SemanticsMatcher) {
+        tap(entry)
+        find(hasText("要点速览"))
+        shot("analysis-start")
+        tap(hasText("要点速览"))
+        find(hasText("这段文字会让读到它的人相信自己无罪。"))
+        find(hasText("4 条都找到了原文", substring = true))
+        rule.onAllNodes(hasText("AI 挑选了 1 篇相关文章")).onFirst().performScrollTo()
+        tap(hasText("AI 挑选了 1 篇相关文章"))
+        find(hasText("文中直接链接到它，说明两者的关系"))
+        shot("analysis-picked")
+        tap(hasText("AI 挑选了 1 篇相关文章"))
+        rule.onAllNodes(hasText("2 条没有通过核对", substring = true)).onFirst().performScrollTo()
+        tap(hasText("2 条没有通过核对", substring = true))
+        find(hasText("引文在原文里找不到"))
+        find(hasText("引文不足以支持：原文没有写是谁做的"))
+        shot("analysis-rejected")
+        rule.onAllNodes(hasText("这段文字会让读到它的人相信自己无罪。")).onFirst().performScrollTo()
+        tap(hasText("这段文字会让读到它的人相信自己无罪。"))
+        find(hasText("在文中查看"))
+        shot("analysis")
+    }
+
+    private fun smartSearch() {
+        tap(hasText("智能"))
+        rule.onAllNodes(hasSetTextAction()).onFirst().performTextReplacement("看过就会忘掉它的怪物")
+        shot("smart-start")
+        rule.onAllNodes(hasSetTextAction()).onFirst().performImeAction()
+        find(hasText("标签是逆模因", substring = true))
+        shot("smart")
     }
 
     /** JVM 上的 WebView 不执行脚本，由测试替页面发消息。 */
@@ -135,6 +217,40 @@ class ScreensTest {
         shot("reader")
         if (document == "SCP-CN-002") {
             checkArticle()
+            tap(hasText("解读"))
+            find(hasText("还没有设置 AI"))
+            shot("analysis-setup")
+            tap(hasText("去设置"))
+            find(hasText("还没有填写"))
+            shot("ai-settings-empty")
+            connectAi()
+            tap(hasText("还没有选择"))
+            find(hasText("demo-small"))
+            shot("ai-models")
+            assertTrue(rule.onAllNodes(hasText("demo-embedding")).fetchSemanticsNodes().isEmpty())
+            tap(hasText("demo-large"))
+            find(hasText("低、中、高、很高"))
+            find(hasText("还没有选择，选好后才会核对"))
+            rule.onNode(hasText("核对用的模型")).performScrollTo()
+            tap(hasText("核对用的模型"))
+            shot("ai-check-models")
+            tap(hasText("demo-small"))
+            find(hasText("核对时的思考强度"))
+            rule.onNode(hasText("核对时的思考强度")).performScrollTo()
+            shot("ai-check")
+            tap(hasText("测试"))
+            find(hasText("连接正常", substring = true))
+            shot("ai-settings")
+            rule.onAllNodes(hasText("清除分析记录")).onFirst().performScrollTo()
+            shot("ai-settings-more")
+            back()
+            val page = shadowOf(readerPage())
+            analyse(hasText("解读"))
+            tap(hasText("在文中查看"))
+            assertEquals("Reader.quote(\"读过这段文字的人都会相信自己没有犯过任何错误\")", page.lastEvaluatedJavascript)
+            rule.runOnUiThread { page.lastEvaluatedJavascriptCallback.onReceiveValue("true") }
+            find(hasText("回到解读"))
+            shot("analysis-jump")
             tap(hasText("排版"))
             find(hasText("衬线字体"))
             shot("reader-style")
@@ -143,6 +259,11 @@ class ScreensTest {
         tap(hasText("评论"))
         find(hasText("评论加载失败"))
         shot("comments")
+        back()
+        back()
+        tab("首页")
+        tap(hasText("编号、标题或正文"))
+        smartSearch()
     }
 
     private fun tablet() {
@@ -153,6 +274,13 @@ class ScreensTest {
         tap(hasText("SCP-CN-002"))
         find(hasContentDescription("加入待读"))
         checkArticle()
+        if (prefix == "tablet") {
+            // 全屏阅读时有地方把解读放在文章旁边
+            tap(hasContentDescription("全屏阅读"))
+            analyse(hasContentDescription("AI 解读"))
+            tap(hasContentDescription("关闭解读"))
+            tap(hasContentDescription("恢复双栏"))
+        }
         tap(hasContentDescription("评论"))
         shot("reader")
         tab("书架")
@@ -167,6 +295,7 @@ class ScreensTest {
         rule.onAllNodes(hasSetTextAction()).onFirst().performTextInput("173")
         find(hasText("SCP-173"))
         shot("search")
+        smartSearch()
         back()
         tab("我的")
         find(hasText("本地数据"))
@@ -184,7 +313,18 @@ private val PROXY = mapOf("https.proxyHost" to "localhost", "https.proxyPort" to
 
 private const val ARTICLE = """<div id="page-content"><p><strong>项目编号：</strong> SCP-CN-002</p>
 <h1><span>描述</span></h1><p>SCP-CN-002是一段文字。<a href="/scp-173">SCP-173</a></p><img src="http://scp-wiki.wdfiles.com/a.png">
-<h2><span>附录</span></h2><p>记录。</p></div>"""
+<h2><span>附录</span></h2><p>记录。</p><p>读过这段文字的人都会相信自己没有犯过任何错误。效果在三天后消失，部分受试者事后表示后悔。</p>
+<p>原件存放在一间没有窗户的房间里，只有戴着特制眼镜的人员可以进入。</p></div>"""
+
+private const val ANSWER = """## 概况
+- 这段文字会让读到它的人相信自己无罪。[[A5|读过这段文字的人都会相信自己没有犯过任何错误]]
+- 效果只持续三天。[[A5|效果在三天后消失]]
+## 收容
+- 原件放在没有窗户的房间里，进入时要戴特制眼镜。[[A6|只有戴着特制眼镜的人员可以进入]]
+- 眼镜由站点的工程师制作。[[A6|只有戴着特制眼镜的人员可以进入]]
+- 推测：后悔的人想起了自己做过的事。[[A5|部分受试者事后表示后悔]]
+- 原件已经被烧毁。[[A6|原件在火灾中烧毁]]
+- 原文没有提到这段文字的来历。"""
 
 private fun View.descendants(): Sequence<View> = sequence {
     yield(this@descendants)

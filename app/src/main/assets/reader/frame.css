@@ -34,6 +34,9 @@ html.r-boot body { display: none; }
 #r-note p { margin: .3em 0; }
 #r-note b { display: block; font: 600 12px/1.6 var(--mono); color: var(--accent); }
 
+/* AI 解读里点“在文中查看”时标出的那句话；不改动页面结构 */
+::highlight(r-quote) { background-color: var(--accent-c, #c6e9d1); color: var(--on-accent-c, #00210f); }
+
 /* 原版样式：正文交给中分站和作者的 CSS，这里只让开上下栏、限制宽度，并收起站点导航 */
 html.original { background: #fff; }
 html.original body { margin: 0; padding: var(--top) 0 calc(var(--bottom) + 32px); min-width: 0; overflow-x: hidden; }

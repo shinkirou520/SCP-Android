@@ -3,13 +3,14 @@ package info.free.scp.service
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import info.free.scp.ScpApplication
-import info.free.scp.util.PreferenceUtil
 import okhttp3.Cache
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.OkHttpClient
 import okhttp3.Response
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Dispatchers
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.TimeUnit
@@ -25,10 +26,6 @@ object HttpManager {
             .build()
     }
 
-    private val services by lazy { FeedApiServiceCache(client, PreferenceUtil::getApiUrl) }
-
-    val api: ApiService get() = services.get()
-
     fun isOnline(): Boolean {
         val connectivity = ScpApplication.context.getSystemService(ConnectivityManager::class.java) ?: return false
         return connectivity.getNetworkCapabilities(connectivity.activeNetwork)
@@ -37,6 +34,12 @@ object HttpManager {
 }
 
 /** 协程取消时同时取消请求；失败和取消都会恢复协程，不会一直挂起。 */
+/**
+ * 发请求并读取响应，全程在 IO 线程。读取、提前关闭响应都会碰网络，在 Android 主线程上做会直接闪退，
+ * 所以从界面发起的请求用这个，不要直接用 [await]。
+ */
+internal suspend fun <T> Call.fetch(read: (Response) -> T): T = withContext(Dispatchers.IO) { await().use(read) }
+
 internal suspend fun Call.await(): Response = suspendCancellableCoroutine { continuation ->
     continuation.invokeOnCancellation { cancel() }
     enqueue(object : Callback {

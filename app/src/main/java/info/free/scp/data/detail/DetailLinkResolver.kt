@@ -11,7 +11,7 @@ object DetailLinkResolver {
 
     fun toLocalLink(requestUrl: String): String = normalizeLink(requestUrl)
 
-    fun toApiPath(link: String): String = normalizeLink(link).removePrefix("/")
+    fun toSitePath(link: String): String = normalizeLink(link).removePrefix("/")
 
     private val fileScheme = Regex("^file://(?=/)", RegexOption.IGNORE_CASE)
     private val absoluteLink = Regex("^(https?://|//)", RegexOption.IGNORE_CASE)

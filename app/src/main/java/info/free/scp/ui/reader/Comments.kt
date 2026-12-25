@@ -69,7 +69,7 @@ private fun CommentContent(model: ReaderViewModel, onClose: (() -> Unit)?, onLog
     LaunchedEffect(model) { if (state !is CommentState.Loaded) model.loadComments() }
     Column(Modifier.fillMaxWidth()) {
         Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("评论", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+            Text(listOfNotNull("评论", (state as? CommentState.Loaded)?.total).joinToString(" "), Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
             (state as? CommentState.Loaded)?.let { loaded ->
                 IconButton(onClick = { context.openInBrowser(loaded.url) }) {
                     Icon(Icons.AutoMirrored.Outlined.OpenInNew, contentDescription = "在浏览器中参与讨论")
@@ -100,14 +100,16 @@ private fun flatten(comments: List<CommentModel>, depth: Int = 0): List<FlatComm
     comments.flatMap { listOf(FlatComment(it, depth)) + flatten(it.reply, depth + 1) }
 
 @Composable
-private fun CommentList(state: CommentState.Loaded, onMore: () -> Unit) {
+internal fun CommentList(state: CommentState.Loaded, onMore: () -> Unit) {
     val rows = remember(state.comments) { flatten(state.comments) }
     LazyColumn(contentPadding = WindowInsets.navigationBars.asPaddingValues()) {
         items(rows) { CommentRow(it) }
         if (state.page < state.pages) {
-            item {
-                TextButton(onClick = onMore, enabled = !state.loadingMore, modifier = Modifier.fillMaxWidth().padding(8.dp)) {
-                    Text(if (state.loadingMore) "加载中" else "更多评论（${state.page} / ${state.pages} 页）")
+            item(key = "more") {
+                // 滑到底自动加载下一页；失败后停下，等用户点重试
+                LaunchedEffect(state.page) { if (!state.moreFailed) onMore() }
+                TextButton(onClick = onMore, enabled = state.moreFailed, modifier = Modifier.fillMaxWidth().padding(8.dp)) {
+                    Text(if (state.moreFailed) "第 ${state.page + 1} 页没有加载出来，点击重试" else "正在加载第 ${state.page + 1} 页，共 ${state.pages} 页")
                 }
             }
         }

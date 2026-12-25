@@ -367,7 +367,9 @@ fun MessageState(
     message: String? = null,
     icon: ImageVector? = null,
     action: String? = null,
-    onAction: () -> Unit = {}
+    onAction: () -> Unit = {},
+    secondAction: String? = null,
+    onSecondAction: () -> Unit = {}
 ) {
     Column(
         modifier.fillMaxWidth().padding(32.dp),
@@ -391,6 +393,7 @@ fun MessageState(
             )
         }
         if (action != null) FilledTonalButton(onClick = onAction) { Text(action) }
+        if (secondAction != null) TextButton(onClick = onSecondAction) { Text(secondAction) }
     }
 }
 

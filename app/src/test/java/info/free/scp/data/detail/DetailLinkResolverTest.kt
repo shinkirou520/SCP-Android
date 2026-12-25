@@ -38,6 +38,6 @@ class DetailLinkResolverTest {
 
     @Test
     fun apiPathRemovesLeadingSlash() {
-        assertEquals("scp-173", DetailLinkResolver.toApiPath("/scp-173"))
+        assertEquals("scp-173", DetailLinkResolver.toSitePath("/scp-173"))
     }
 }

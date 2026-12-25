@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -32,6 +33,7 @@ import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
@@ -143,6 +145,7 @@ internal fun ReaderTopBar(
                         if (marks.read) "标为未读" else "标为已读", actions.onRead, marks.read
                     )
                     BarIcon(Icons.Outlined.Forum, "评论", actions.onComments)
+                    if (isArticle) BarIcon(Icons.Outlined.AutoAwesome, "AI 解读", actions.onAnalysis)
                     if (isArticle) BarIcon(Icons.Outlined.FormatSize, "排版", actions.onStyle)
                 }
                 BarIcon(
@@ -228,13 +231,14 @@ internal fun ReaderBottomBar(marks: ReaderMarks, actions: ReaderActions, article
                 if (marks.read) "已读" else "标为已读", actions.onRead, active = marks.read
             )
             BottomAction(Icons.Outlined.Forum, "评论", actions.onComments)
+            BottomAction(Icons.Outlined.AutoAwesome, "解读", actions.onAnalysis, enabled = articleShown)
             BottomAction(Icons.Outlined.FormatSize, "排版", actions.onStyle, enabled = articleShown)
         }
     }
 }
 
 @Composable
-private fun BottomAction(
+private fun RowScope.BottomAction(
     icon: ImageVector,
     label: String,
     onClick: () -> Unit,
@@ -244,7 +248,8 @@ private fun BottomAction(
 ) {
     val color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
     Column(
-        Modifier.width(68.dp).fillMaxHeight().clip(MaterialTheme.shapes.medium)
+        // 六个按钮在窄屏手机上平分宽度
+        Modifier.weight(1f, fill = false).width(68.dp).fillMaxHeight().clip(MaterialTheme.shapes.medium)
             .combinedClickable(enabled = enabled, role = Role.Button, onLongClick = onLongClick, onClick = onClick)
             .alpha(if (enabled) 1f else 0.38f),
         horizontalAlignment = Alignment.CenterHorizontally,

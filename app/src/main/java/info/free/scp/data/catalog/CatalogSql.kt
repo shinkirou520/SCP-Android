@@ -99,6 +99,20 @@ internal class CatalogSql(private val hasPages: Boolean) {
     fun tagsOf(link: String) =
         SqlQuery("SELECT tag AS name, 0 AS count FROM scp_tag WHERE link = ? ORDER BY tag", normalizeLink(link))
 
+    /** 目录里记录的分页。'0' 是 '/' 的下一个字符，用范围查询才走得到主键索引。 */
+    fun pagesOf(base: String) = SqlQuery("SELECT link AS name, 0 AS count FROM scp_page WHERE link > ? AND link < ?", "$base/", "${base}0")
+
+    /** 智能搜索的三种条件，返回 (链接, 评分)。 */
+    fun ratingsByTag(tag: String) = SqlQuery(
+        "SELECT t.link AS name, coalesce(p.rating, 0) AS count FROM scp_tag t LEFT JOIN scp_page p ON p.link = t.link WHERE t.tag = ?", tag)
+
+    fun ratingsByTitle(word: String) = SqlQuery(
+        "SELECT s.link AS name, coalesce(p.rating, 0) AS count FROM scps s LEFT JOIN scp_page p ON p.link = s.link " +
+            "WHERE s.title LIKE ? ESCAPE '\\'", "%${escapeLike(word)}%")
+
+    fun ratingsBySnippet(word: String) = SqlQuery(
+        "SELECT link AS name, coalesce(rating, 0) AS count FROM scp_page WHERE snippet LIKE ? ESCAPE '\\'", "%${escapeLike(word)}%")
+
     companion object {
         /** 目录库由 Spider 导出、不带索引；打开时补上。不属于 Room 实体，不影响 schema 校验。 */
         val INDEXES = listOf(

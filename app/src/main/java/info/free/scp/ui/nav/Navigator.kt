@@ -45,8 +45,8 @@ class Navigator internal constructor(private val stacks: Map<Tab, MutableList<Na
     }
 
     /** 从正文里的链接打开：保留当前文章，返回时回到原处。 */
-    fun openLinked(link: String, title: String = "") {
-        mutable.add(Route.Reader(link, title))
+    fun openLinked(link: String, title: String = "", quote: String = "") {
+        mutable.add(Route.Reader(link, title, quote = quote))
     }
 
     /** 上一篇 / 下一篇。 */

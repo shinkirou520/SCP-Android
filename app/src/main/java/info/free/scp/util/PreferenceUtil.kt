@@ -7,8 +7,6 @@ import info.free.scp.ScpApplication
 import info.free.scp.data.settings.USER_SETTINGS_FILE
 import info.free.scp.data.settings.WebCredentials
 import info.free.scp.data.settings.stableUserCode
-import info.free.scp.service.FeedApiEndpoint
-import okhttp3.HttpUrl
 
 /**
  * Created by zhufree on 2018/8/30.
@@ -21,14 +19,6 @@ object PreferenceUtil {
 
     private fun getPrivateSharedPreference(name: String): SharedPreferences? {
         return ScpApplication.context.getSharedPreferences(name, Context.MODE_PRIVATE)
-    }
-
-    fun setApiUrl(url: String) {
-        setStringValue(APP_SP, "api_url", url)
-    }
-
-    fun getApiUrl(): HttpUrl {
-        return FeedApiEndpoint.resolve(getStringValue(APP_SP, "api_url"), "")
     }
 
     /** 取出并清除旧版存在 app.xml 里的登录凭据，没有时返回 null。 */

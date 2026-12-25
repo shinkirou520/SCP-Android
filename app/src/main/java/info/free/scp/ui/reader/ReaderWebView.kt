@@ -5,9 +5,14 @@ import android.content.Context
 import android.content.MutableContextWrapper
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.graphics.Rect
 import android.net.Uri
 import android.os.Build
 import android.os.Looper
+import android.view.ActionMode
+import android.view.Menu
+import android.view.MenuItem
+import android.view.View
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
@@ -16,10 +21,12 @@ import android.webkit.WebViewClient
 import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
+import info.free.scp.R
 import info.free.scp.SCPConstants.SCP_SITE_URL
 import info.free.scp.ScpApplication
 import org.json.JSONException
 import org.json.JSONObject
+import org.json.JSONTokener
 import java.io.IOException
 
 /** 整屏滚动的 WebView。外层只读取滚动位置，不参与布局，长文滚动时 Compose 不重组正文。 */
@@ -31,6 +38,9 @@ class ReaderWebView(context: Context) : WebView(context) {
     var onLink: ((Uri) -> Unit)? = null
     var onWebPage: ((url: String, loading: Boolean) -> Unit)? = null
     var onRendererGone: (() -> Unit)? = null
+
+    /** 选中正文后菜单里的“问 AI”，参数是选中的文字。 */
+    var onAsk: ((String) -> Unit)? = null
 
     /** 网页模式：直接浏览原站，页面内跳转不拦截。 */
     var webMode = false
@@ -91,6 +101,37 @@ class ReaderWebView(context: Context) : WebView(context) {
             settings.isAlgorithmicDarkeningAllowed = allowed
         } else if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) {
             WebSettingsCompat.setAlgorithmicDarkeningAllowed(settings, allowed)
+        }
+    }
+
+    override fun startActionMode(callback: ActionMode.Callback, type: Int): ActionMode? =
+        super.startActionMode(if (webMode || onAsk == null) callback else AskCallback(callback), type)
+
+    /** 在系统的选字菜单里加一项，其余都交还给 WebView 自己处理。 */
+    private inner class AskCallback(private val inner: ActionMode.Callback) : ActionMode.Callback2() {
+        override fun onCreateActionMode(mode: ActionMode, menu: Menu): Boolean = inner.onCreateActionMode(mode, menu).also { addTo(menu) }
+
+        // WebView 每次选区变化都会重建菜单
+        override fun onPrepareActionMode(mode: ActionMode, menu: Menu): Boolean = inner.onPrepareActionMode(mode, menu).also { addTo(menu) }
+
+        private fun addTo(menu: Menu) {
+            if (menu.findItem(R.id.reader_ask) == null) menu.add(Menu.NONE, R.id.reader_ask, 1, "问 AI")
+        }
+
+        override fun onActionItemClicked(mode: ActionMode, item: MenuItem): Boolean {
+            if (item.itemId != R.id.reader_ask) return inner.onActionItemClicked(mode, item)
+            evaluateJavascript("String(window.getSelection())") { result ->
+                val text = JSONTokener(result).nextValue() as? String
+                if (!text.isNullOrBlank()) onAsk?.invoke(text.trim())
+                mode.finish()
+            }
+            return true
+        }
+
+        override fun onDestroyActionMode(mode: ActionMode) = inner.onDestroyActionMode(mode)
+
+        override fun onGetContentRect(mode: ActionMode, view: View, outRect: Rect) {
+            if (inner is ActionMode.Callback2) inner.onGetContentRect(mode, view, outRect) else super.onGetContentRect(mode, view, outRect)
         }
     }
 
@@ -172,6 +213,7 @@ object WebViewPool {
         view.onLink = null
         view.onWebPage = null
         view.onRendererGone = null
+        view.onAsk = null
         view.stopLoading()
         view.destroy()
     }

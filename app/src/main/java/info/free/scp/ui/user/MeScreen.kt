@@ -153,7 +153,7 @@ internal fun MeContent(
             Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 ProfilePanel(profile, avatar, readCount, likedCount, onAvatar, { editingName = true }, { editingJob = true })
                 GroupCard {
-                    EntryRow(Icons.Outlined.Settings, "设置", "主题、排版、登录") { navigator.push(Route.Settings) }
+                    EntryRow(Icons.Outlined.Settings, "设置", "主题、排版、AI、登录") { navigator.push(Route.Settings) }
                     RowDivider()
                     EntryRow(Icons.Outlined.Storage, "本地数据", "目录更新、离线正文、备份") { navigator.push(Route.Data) }
                     RowDivider()

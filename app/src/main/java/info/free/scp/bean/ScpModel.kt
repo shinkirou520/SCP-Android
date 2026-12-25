@@ -4,7 +4,6 @@ import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.Ignore
 import androidx.room.PrimaryKey
-import com.google.gson.annotations.SerializedName
 import kotlinx.serialization.Serializable
 
 /**
@@ -20,7 +19,6 @@ open class ScpModel @Ignore constructor(
         var index: Int = -1, // 本地数据表中的次序
         var link: String = "", var title: String = "", // 都有的
         @ColumnInfo(name = "scp_type")
-        @SerializedName("scp_type")
         var scpType: Int = -1,
         var author: String? = "" // 部分有的
 ) {
