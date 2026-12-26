@@ -8,15 +8,16 @@ import info.free.scp.data.detail.DetailRepository
 import info.free.scp.data.detail.fileKey
 import info.free.scp.data.detail.parseTags
 import info.free.scp.util.normalizeLink
+import java.io.File
+import java.io.IOException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
-import java.io.File
-import java.io.IOException
 
 internal class LoadedArticle(
     val entry: CatalogEntry?,
@@ -32,10 +33,18 @@ internal object ArticleLoader {
 
     fun peek(link: String): LoadedArticle? = cache.article(normalizeLink(link))
 
-    suspend fun load(link: String, forceOnline: Boolean = false, onEntry: (CatalogEntry?) -> Unit = {}): LoadedArticle = coroutineScope {
+    enum class Source { ANY, ONLINE, OFFLINE }
+
+    suspend fun load(link: String, source: Source = Source.ANY, onEntry: (CatalogEntry?) -> Unit = {}): LoadedArticle = coroutineScope {
         val since = cache.now()
         val entry = async { CatalogRepository.byLink(link) }
-        val body = async { if (forceOnline) DetailRepository.loadOnline(link) else DetailRepository.load(link) }
+        val body = async {
+            when (source) {
+                Source.ANY -> DetailRepository.load(link)
+                Source.ONLINE -> DetailRepository.loadOnline(link)
+                Source.OFFLINE -> DetailRepository.loadOffline(link)
+            }
+        }
         val tags = async { CatalogRepository.tagsOf(link) }
         val found = entry.await()
         val previous = async { found?.let { CatalogRepository.previous(it) } }
@@ -46,11 +55,14 @@ internal object ArticleLoader {
         // 新文章可能还没进目录库，标签依次从目录、正文库、网络取
         val shownTags = tags.await()
             .ifEmpty { parseTags((result as? DetailReadResult.Hit)?.tags) }
-            .ifEmpty { if (found == null && result is DetailReadResult.Hit) DetailRepository.loadOnlineTags(link) else emptyList() }
+            .ifEmpty { if (found == null && source != Source.OFFLINE && result is DetailReadResult.Hit && !result.online) onlineTags(link) else emptyList() }
         LoadedArticle(found, result, shownTags, previous.await(), next.await()).also {
             if (result is DetailReadResult.Hit) cache.keep(normalizeLink(link), it, since)
         }
     }
+
+    /** 正文已经在手，只为标签联网时不能让人久等。 */
+    private suspend fun onlineTags(link: String): List<String> = withTimeoutOrNull(2_000) { DetailRepository.loadOnlineTags(link) }.orEmpty()
 
     /** 处理好的正文：繁简转换、图片属性、https。换字号、换主题、返回上一篇都直接用现成的。 */
     suspend fun body(link: String, html: String, traditional: Boolean): String {
@@ -60,8 +72,9 @@ internal object ArticleLoader {
         }
     }
 
-    suspend fun prefetch(link: String, traditional: Boolean) {
-        val article = peek(link) ?: load(link)
+    /** 准备下一篇。本地没有正文、又不允许联网时什么也不做。 */
+    suspend fun prefetch(link: String, traditional: Boolean, network: Boolean) {
+        val article = peek(link) ?: load(link, source = if (network) Source.ANY else Source.OFFLINE)
         (article.result as? DetailReadResult.Hit)?.let { body(link, it.html, traditional) }
     }
 

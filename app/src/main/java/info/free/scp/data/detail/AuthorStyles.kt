@@ -3,12 +3,9 @@ package info.free.scp.data.detail
 import android.content.Context
 import androidx.core.content.edit
 import info.free.scp.ScpApplication
-import info.free.scp.service.HttpManager
-import info.free.scp.service.await
 import info.free.scp.util.normalizeLink
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONException
 import java.io.File
@@ -49,7 +46,6 @@ class AuthorStyle(val blocks: List<String>) {
 
 internal object AuthorStyles {
     private const val REFRESH_AFTER = 30L * 86_400_000
-    private const val MAX_PAGE = 4L * 1024 * 1024
     private val directory by lazy { File(ScpApplication.context.cacheDir, "reader/styles") }
     private val choices by lazy { ScpApplication.context.getSharedPreferences("article_styles", Context.MODE_PRIVATE) }
 
@@ -75,14 +71,7 @@ internal object AuthorStyles {
     /** 失败时为 null，不影响统一样式阅读。 */
     suspend fun fetch(link: String): AuthorStyle? = withContext(Dispatchers.IO) {
         try {
-            val request = Request.Builder().url(DetailLinkResolver.toFullUrl(normalizeLink(link))).build()
-            val page = HttpManager.client.newCall(request).await().use { response ->
-                if (!response.isSuccessful) return@withContext null
-                response.body.source().run {
-                    request(MAX_PAGE)
-                    buffer.readUtf8(minOf(buffer.size, MAX_PAGE))
-                }
-            }
+            val page = SitePageSource.load(DetailLinkResolver.toFullUrl(normalizeLink(link))).text ?: return@withContext null
             AuthorStyle.parse(page).also { save(link, it) }
         } catch (_: IOException) {
             null

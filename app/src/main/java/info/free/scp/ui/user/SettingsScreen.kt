@@ -63,6 +63,10 @@ fun SettingsScreen() {
                 }
                 GroupLabel("联网")
                 GroupCard {
+                    SwitchRow("移动网络下预加载下一篇", "读到一半时提前准备下一篇。省电、省流量模式下不会联网准备", settings.prefetchOnMobile) {
+                        AppSettings.update { copy(prefetchOnMobile = it) }
+                    }
+                    RowDivider()
                     if (loggedIn) EntryRow(null, "退出 Wikidot 登录", "已登录，可以查看讨论区") { loggingOut = true }
                     else EntryRow(null, "登录 Wikidot", "查看文章评论需要登录") { navigator.push(Route.WebLogin) }
                 }

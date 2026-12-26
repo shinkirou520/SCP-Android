@@ -4,7 +4,8 @@ import info.free.scp.bean.ScpDetail
 
 internal sealed interface DetailReadResult {
     /** [title] 只有取自中文站页面时才有。 */
-    data class Hit(val html: String, val tags: String?, val title: String? = null) : DetailReadResult
+    /** [online]：刚从网页上取到，标签已经是最新的。 */
+    data class Hit(val html: String, val tags: String?, val title: String? = null, val online: Boolean = false) : DetailReadResult
     data object Missing : DetailReadResult
     data object NotFound : DetailReadResult
     data object Failed : DetailReadResult

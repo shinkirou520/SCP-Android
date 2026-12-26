@@ -32,6 +32,8 @@ data class UiSettings(
     val theme: ThemeMode = ThemeMode.SYSTEM,
     val dynamicColor: Boolean = false,
     val hideRead: Boolean = false,
+    /** 用移动网络时也预先下载下一篇。 */
+    val prefetchOnMobile: Boolean = true,
     val reader: ReaderStyle = ReaderStyle()
 )
 
@@ -44,6 +46,7 @@ data class WebCredentials(val cookie: String, val userAgent: String)
 object AppSettings {
     private const val KEY_THEME = "theme_mode"
     private const val KEY_DYNAMIC = "dynamic_color"
+    private const val KEY_PREFETCH_MOBILE = "prefetch_on_mobile"
     private const val KEY_LINE_HEIGHT = "detail_line_height"
     private const val KEY_SERIF = "detail_serif"
     private const val KEY_MAX_WIDTH = "detail_max_width"
@@ -68,6 +71,7 @@ object AppSettings {
         theme = ThemeMode.entries.getOrElse(prefs.getInt(KEY_THEME, 0)) { ThemeMode.SYSTEM },
         dynamicColor = prefs.getBoolean(KEY_DYNAMIC, false),
         hideRead = prefs.getBoolean(KEY_HIDE_FINISHED, false),
+        prefetchOnMobile = prefs.getBoolean(KEY_PREFETCH_MOBILE, true),
         reader = ReaderStyle(
             fontSize = storedFontSize(prefs.getString(KEY_DETAIL_TEXT_SIZE, null)),
             lineHeight = prefs.getFloat(KEY_LINE_HEIGHT, 1.8f).coerceIn(LINE_HEIGHTS),
@@ -85,6 +89,7 @@ object AppSettings {
             putInt(KEY_THEME, next.theme.ordinal)
             putBoolean(KEY_DYNAMIC, next.dynamicColor)
             putBoolean(KEY_HIDE_FINISHED, next.hideRead)
+            putBoolean(KEY_PREFETCH_MOBILE, next.prefetchOnMobile)
             putString(KEY_DETAIL_TEXT_SIZE, textSizeToStored(next.reader.fontSize))
             putFloat(KEY_LINE_HEIGHT, next.reader.lineHeight)
             putBoolean(KEY_SERIF, next.reader.serif)

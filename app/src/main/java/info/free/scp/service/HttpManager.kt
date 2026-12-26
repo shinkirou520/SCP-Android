@@ -35,13 +35,13 @@ object HttpManager {
     }
 }
 
-/** 协程取消时同时取消请求；失败和取消都会恢复协程，不会一直挂起。 */
 /**
  * 发请求并读取响应，全程在 IO 线程。读取、提前关闭响应都会碰网络，在 Android 主线程上做会直接闪退，
  * 所以从界面发起的请求用这个，不要直接用 [await]。
  */
 internal suspend fun <T> Call.fetch(read: (Response) -> T): T = withContext(Dispatchers.IO) { await().use(read) }
 
+/** 协程取消时同时取消请求；失败和取消都会恢复协程，不会一直挂起。 */
 internal suspend fun Call.await(): Response = suspendCancellableCoroutine { continuation ->
     continuation.invokeOnCancellation { cancel() }
     enqueue(object : Callback {

@@ -2,12 +2,10 @@ package info.free.scp.data.detail
 
 import info.free.scp.SCPConstants.SCP_SITE_URL
 import info.free.scp.service.HttpManager
-import info.free.scp.service.await
 import info.free.scp.util.normalizeLink
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
-import okhttp3.Request
 import org.jsoup.Jsoup
 import java.io.IOException
 
@@ -19,14 +17,9 @@ internal class SitePage(
 ) {
     suspend fun load(link: String): DetailReadResult = withContext(Dispatchers.IO) {
         try {
-            val request = Request.Builder().url("$site/${DetailLinkResolver.toSitePath(link)}").build()
-            val page = client.newCall(request).await().use { response ->
-                when {
-                    response.code == 404 -> return@withContext DetailReadResult.NotFound
-                    !response.isSuccessful -> return@withContext DetailReadResult.Failed
-                    else -> response.body.string()
-                }
-            }
+            val response = SitePageSource.load("$site/${DetailLinkResolver.toSitePath(link)}", client)
+            if (response.code == 404) return@withContext DetailReadResult.NotFound
+            val page = response.text ?: return@withContext DetailReadResult.Failed
             val found = parse(page) ?: return@withContext DetailReadResult.Failed
             onPage(normalizeLink(link), page) // 作者样式在同一个页面里，不用再取一次
             if (isEmpty(found.html)) DetailReadResult.Missing else found
@@ -54,7 +47,7 @@ internal class SitePage(
             val tags = document.select(".page-tags a").map { it.text().trim() }.filter { it.isNotEmpty() && !it.startsWith("_") }
             return DetailReadResult.Hit(
                 content.outerHtml(), tags.joinToString(" "),
-                document.getElementById("page-title")?.text()?.trim()?.ifEmpty { null }
+                document.getElementById("page-title")?.text()?.trim()?.ifEmpty { null }, online = true
             )
         }
     }

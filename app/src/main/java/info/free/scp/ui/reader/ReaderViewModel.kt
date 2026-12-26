@@ -14,6 +14,7 @@ import info.free.scp.data.detail.DetailReadResult
 import info.free.scp.data.reading.ReadingPositions
 import info.free.scp.data.reading.UserLibrary
 import info.free.scp.data.settings.AppSettings
+import info.free.scp.service.DeviceConditions
 import info.free.scp.service.HttpManager
 import info.free.scp.ui.common.launchGuarded
 import info.free.scp.util.normalizeLink
@@ -25,9 +26,11 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 
 sealed interface ReaderContent {
@@ -93,6 +96,9 @@ class ReaderViewModel(val link: String, initialTitle: String, private var opened
     var position: Pair<Float, String>? = ReadingPositions.instance.get(link)?.let { it.fraction to it.anchor }
         private set
 
+    /** 这次打开后读到多少，只用来决定什么时候准备下一篇。 */
+    private val progress = MutableStateFlow(0f)
+
     private val comments = CommentRepository(HttpManager.client, { AppSettings.webCredentials })
     private val mutableComments = MutableStateFlow<CommentState>(CommentState.Idle)
     val commentState = mutableComments.asStateFlow()
@@ -115,7 +121,7 @@ class ReaderViewModel(val link: String, initialTitle: String, private var opened
         val ready = if (forceOnline) null else ArticleLoader.peek(link)
         if (ready == null) mutableState.update { it.copy(content = ReaderContent.Loading) }
         loading = launchGuarded(::showFailure) {
-            val article = ready ?: ArticleLoader.load(link, forceOnline) { found ->
+            val article = ready ?: ArticleLoader.load(link, if (forceOnline) ArticleLoader.Source.ONLINE else ArticleLoader.Source.ANY) { found ->
                 mutableState.update { it.copy(title = found?.title ?: it.title, entry = found) }
             }
             val title = article.entry?.title ?: (article.result as? DetailReadResult.Hit)?.title ?: state.value.title
@@ -146,7 +152,7 @@ class ReaderViewModel(val link: String, initialTitle: String, private var opened
         UserLibrary.recordOpened(link, shown.title)
     }
 
-    /** 页面显示出来之后再做的事：补上作者样式，预取下一篇。换篇或离开时取消。 */
+    /** 页面显示出来之后再做的事：补上作者样式，看得出会接着读时准备下一篇。离开时由 [onHidden] 取消。 */
     fun onShown() {
         markOpened()
         if (following?.isActive == true) return
@@ -160,15 +166,25 @@ class ReaderViewModel(val link: String, initialTitle: String, private var opened
                     if (news && AppSettings.state.value.reader.authorTheme) mutableHints.send(Unit)
                 }
             }
-            state.value.next?.let { next ->
-                ArticleLoader.prefetch(next.link, state.value.traditional)
-                if (AuthorStyles.cached(next.link) == null && HttpManager.isOnline()) AuthorStyles.fetch(next.link)
-            }
+            prepareNext()
         }
     }
 
-    /** 离开这一页（打开了别的文章或返回）：读到的位置马上存好。 */
+    private suspend fun prepareNext() {
+        val next = state.value.next ?: return
+        delay(Prefetch.SETTLE)
+        withTimeoutOrNull(Prefetch.PATIENCE) { progress.first { it >= Prefetch.PROGRESS } }
+        val device = DeviceConditions.now()
+        val network = Prefetch.fromNetwork(device, AppSettings.state.value.prefetchOnMobile)
+        if (!Prefetch.fromDevice(device)) return
+        ArticleLoader.prefetch(next.link, state.value.traditional, network)
+        // 联网取到的正文已经顺便留下了作者样式
+        if (network && AuthorStyles.cached(next.link) == null) AuthorStyles.fetch(next.link)
+    }
+
+    /** 离开这一页（打开了别的文章或返回）：不再准备下一篇，读到的位置马上存好。 */
     fun onHidden() {
+        following?.cancel()
         ReadingPositions.instance.flush()
     }
 
@@ -219,6 +235,7 @@ class ReaderViewModel(val link: String, initialTitle: String, private var opened
 
     private fun savePosition(fraction: Float, anchor: String) {
         position = fraction to anchor
+        progress.value = fraction
         ReadingPositions.instance.save(link, fraction, anchor)
     }
 
