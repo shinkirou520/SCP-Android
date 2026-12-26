@@ -13,6 +13,8 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.RadioButtonChecked
+import androidx.compose.material.icons.outlined.RadioButtonUnchecked
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -41,6 +43,7 @@ import info.free.scp.data.ai.AiAccess
 import info.free.scp.data.ai.AiClient
 import info.free.scp.data.ai.AiConfig
 import info.free.scp.data.ai.AiException
+import info.free.scp.data.ai.AiLimits
 import info.free.scp.data.ai.AiPrompt
 import info.free.scp.data.ai.AiProvider
 import info.free.scp.data.ai.AiSettings
@@ -55,8 +58,10 @@ import info.free.scp.ui.common.GroupLabel
 import info.free.scp.ui.common.ListScreen
 import info.free.scp.ui.LocalSnackbar
 import info.free.scp.ui.common.RowDivider
+import info.free.scp.ui.common.ScpActionSheet
 import info.free.scp.ui.common.ScpConfirmDialog
 import info.free.scp.ui.common.ScpInputDialog
+import info.free.scp.ui.common.SheetAction
 import info.free.scp.ui.common.SwitchRow
 import info.free.scp.ui.reader.ChoiceRow
 import info.free.scp.ui.reader.analysisStore
@@ -64,6 +69,17 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 private enum class AiDialog { KEY, HOST, MODEL, MODEL_NAME, CHECK, CHECK_NAME, CLEAR }
+
+/** 用量上限里的一项。选项里没有的旧值照样显示。 */
+private enum class Limit(
+    val title: String, val summary: String, val choices: List<Int>, val label: (Int) -> String,
+    val get: (AiLimits) -> Int?, val set: AiLimits.(Int?) -> AiLimits
+) {
+    ARTICLES("相关文章", "最多参考几篇", listOf(3, 5, 10, 20, 40), { "$it 篇" }, { it.articles }, { copy(articles = it) }),
+    DEPTH("往下找几层", "深度分析时，从相关文章里继续找", listOf(1, 2, 3, 5), { "$it 层" }, { it.depth }, { copy(depth = it) }),
+    REQUESTS("请求次数", "一次分析里向模型发几次请求，包括挑选、写作和核对", listOf(3, 5, 8, 12, 20), { "$it 次" }, { it.requests }, { copy(requests = it) }),
+    TOKENS("token 总量", "输入和输出合计，按字数估算", listOf(30_000, 60_000, 120_000, 300_000, 600_000), { "${it / 10_000} 万" }, { it.tokens }, { copy(tokens = it) })
+}
 
 private sealed interface QueryState {
     data object Idle : QueryState
@@ -94,6 +110,7 @@ fun AiSettingsScreen() {
     var querying by remember(config.provider) { mutableStateOf<Job?>(null) }
     var checkQuery by remember { mutableStateOf<QueryState>(QueryState.Idle) }
     var checking by remember { mutableStateOf<Job?>(null) }
+    var limiting by remember { mutableStateOf<Limit?>(null) }
 
     fun save(next: AiAccess): Boolean {
         dialog = null
@@ -167,9 +184,26 @@ fun AiSettingsScreen() {
                     RowDivider()
                     EntryRow(null, "清除分析记录", if (records == 0) "没有保存的记录" else "$records 篇文章有记录") { if (records > 0) dialog = AiDialog.CLEAR }
                 }
+                GroupLabel("用量上限")
+                GroupCard {
+                    Limit.entries.forEachIndexed { index, limit ->
+                        if (index > 0) RowDivider()
+                        EntryRow(null, limit.title, "${limit.get(config.limits)?.let { "最多 ${limit.label(it)}" } ?: "不限制"} · ${limit.summary}") { limiting = limit }
+                    }
+                }
+                Note("默认都不限制，读多少由分析深度和模型一次能读的长度决定。到了上限会停止查找并在结果下面说明；正在读的这篇文章总会读，太长时只读开头。")
                 Note("只有选择模型、查询、测试、分析、提问和智能搜索时才会联网请求。分析会发送文章正文，第二次核对会发送结论和引文，搜索会发送你的描述和目录里的候选条目，费用由服务商向你的账户收取。")
             }
         }
+    }
+    limiting?.let { limit ->
+        val chosen = limit.get(config.limits)
+        ScpActionSheet("${limit.title}：${limit.summary}", (listOf<Int?>(null) + limit.choices).map { value ->
+            SheetAction(
+                value?.let(limit.label) ?: "不限制", { AiSettings.update { copy(limits = limit.set(limits, value)) } },
+                if (value == chosen) Icons.Outlined.RadioButtonChecked else Icons.Outlined.RadioButtonUnchecked
+            )
+        }, onDismiss = { limiting = null })
     }
     when (dialog) {
         AiDialog.KEY -> ScpInputDialog(

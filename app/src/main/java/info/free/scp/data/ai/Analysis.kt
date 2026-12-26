@@ -126,28 +126,17 @@ internal object AnalysisFormat {
     private val guess = Regex("^推测\\s*[:：]\\s*")
     private val absent = Regex("^(原文|文中|资料)(中|里)?(并)?(没有|未)(提到|提及|说明|写明|交代)")
 
-    /** 解析并核对引文。[complete] 为 false 时最后一行还没写完，先不显示。 */
-    fun parse(answer: String, docs: List<SourceDoc>, complete: Boolean = true): List<Section> {
-        val library = Library(docs)
-        val sections = ArrayList<Pair<String, MutableList<Claim>>>()
-        val lines = answer.lines().let { if (complete) it else it.dropLast(1) }
-        lines.forEach { raw ->
-            val line = raw.trim()
-            if (line.isEmpty() || line.startsWith("```")) return@forEach
-            if (line.startsWith("#")) {
-                sections += line.trimStart('#').trim().replace("**", "") to ArrayList()
-                return@forEach
-            }
-            if (sections.isEmpty()) sections += "" to ArrayList()
-            claim(line, library)?.let { sections.last().second += it }
-        }
-        return sections.filter { it.second.isNotEmpty() }.map { Section(it.first, it.second) }
-    }
+    private val spaceBeforeMark = Regex("\\s+([。；，])")
+    private val extraStops = Regex("[。.]{2,}$")
 
-    private fun claim(line: String, library: Library): Claim? {
+    /** 解析并核对引文。[complete] 为 false 时最后一行还没写完，先不显示。 */
+    fun parse(answer: String, docs: List<SourceDoc>, complete: Boolean = true): List<Section> = AnswerReader(SourceLibrary(docs)).read(answer, complete)
+
+    /** 一行回答；不是结论的行为 null。 */
+    internal fun claim(line: String, library: SourceLibrary): Claim? {
         val quotes = citation.findAll(line).toList()
         var text = citation.replace(line, "").replace(bullet, "").replace("**", "").trim()
-        text = text.replace(Regex("\\s+([。；，])"), "$1").replace(Regex("[。.]{2,}$"), "。")
+        text = text.replace(spaceBeforeMark, "$1").replace(extraStops, "。")
         if (!text.any(Char::isLetterOrDigit)) return null
         val kind = when {
             guess.containsMatchIn(text) -> ClaimKind.GUESS
@@ -166,43 +155,6 @@ internal object AnalysisFormat {
         }
         return Claim(text, kind, found, problem)
     }
-
-    /** 在本地原文里核对引文、编号和数字。 */
-    private class Library(private val docs: List<SourceDoc>) {
-        private val squashed = docs.associate { doc -> doc.letter to doc.paragraphs.map(SourceText::squash) }
-        private val everything by lazy { squashed.values.joinToString("\n") { it.joinToString("\n") } + docs.joinToString { "\n" + SourceText.squash(it.title) } }
-
-        fun find(letter: String, number: Int, quote: String): Citation? {
-            val doc = docs.firstOrNull { it.letter == letter } ?: return null
-            // 说好了不省略，但真用了省略号时，前后两截都在同一段里也算
-            val parts = quote.split("……", "...", "…").map(SourceText::squash).filter { it.isNotEmpty() }
-            if (parts.sumOf { it.length } < MIN_QUOTE) return null
-            val paragraphs = squashed.getValue(letter)
-            val at = when {
-                paragraphs.getOrNull(number - 1)?.holds(parts) == true -> number - 1
-                // 段号数错了一两段很常见，引文够长时在同一篇里找回来
-                parts.sumOf { it.length } >= MOVABLE_QUOTE -> paragraphs.indexOfFirst { it.holds(parts) }
-                else -> -1
-            }
-            if (at < 0) return null
-            val clean = quote.trim().trim('“', '”', '"', '「', '」')
-            return Citation(doc.link, doc.title, at + 1, doc.paragraphs[at], clean, letter == MAIN)
-        }
-
-        private fun String.holds(parts: List<String>): Boolean {
-            var from = 0
-            return parts.all { part -> indexOf(part, from).also { from = it + part.length } >= 0 }
-        }
-
-        /** 结论里的文档编号和三位以上的数字必须在资料里出现过。 */
-        fun stranger(text: String): String? =
-            names.findAll(text).map { it.value }.firstOrNull { SourceText.squash(it) !in everything }
-
-        private val names = Regex("SCP-[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*|\\d{3,}", RegexOption.IGNORE_CASE)
-    }
-
-    private const val MIN_QUOTE = 2
-    private const val MOVABLE_QUOTE = 6
 
     /* ---------- 第二次核对：引文确实存在，但能不能支持结论 ---------- */
 
@@ -262,4 +214,84 @@ internal object AnalysisFormat {
             "- " + (if (claim.kind == ClaimKind.GUESS) "推测：" else "") + claim.text + claim.citations.joinToString("") { "（《${it.title}》：“${it.quote}”）" }
         }).joinToString("\n")
     }.ifEmpty { "- 原文没有提到相关内容。" }
+}
+
+/**
+ * 在本地原文里核对引文、编号和数字。一次分析只建一个：每篇资料的比对用文字整理一次后一直沿用，没被引用的不整理。
+ * 不是线程安全的，解析要一个接一个地做。
+ */
+internal class SourceLibrary(docs: List<SourceDoc>) {
+    private val docs = docs.associateBy { it.letter }
+    private val squashed = HashMap<String, List<String>>()
+    private val known = HashMap<String, Boolean>()
+
+    private fun plain(doc: SourceDoc) = squashed.getOrPut(doc.letter) { doc.paragraphs.map(SourceText::squash) }
+
+    fun find(letter: String, number: Int, quote: String): Citation? {
+        val doc = docs[letter] ?: return null
+        // 说好了不省略，但真用了省略号时，前后两截都在同一段里也算
+        val parts = quote.split("……", "...", "…").map(SourceText::squash).filter { it.isNotEmpty() }
+        if (parts.sumOf { it.length } < MIN_QUOTE) return null
+        val paragraphs = plain(doc)
+        val at = when {
+            paragraphs.getOrNull(number - 1)?.holds(parts) == true -> number - 1
+            // 段号数错了一两段很常见，引文够长时在同一篇里找回来
+            parts.sumOf { it.length } >= MOVABLE_QUOTE -> paragraphs.indexOfFirst { it.holds(parts) }
+            else -> -1
+        }
+        if (at < 0) return null
+        val clean = quote.trim().trim('“', '”', '"', '「', '」')
+        return Citation(doc.link, doc.title, at + 1, doc.paragraphs[at], clean, letter == AnalysisFormat.MAIN)
+    }
+
+    private fun String.holds(parts: List<String>): Boolean {
+        var from = 0
+        return parts.all { part -> indexOf(part, from).also { from = it + part.length } >= 0 }
+    }
+
+    /** 结论里的文档编号和三位以上的数字必须在资料里出现过。 */
+    fun stranger(text: String): String? = names.findAll(text).map { it.value }.firstOrNull { !known.getOrPut(SourceText.squash(it)) { mentions(SourceText.squash(it)) } }
+
+    private fun mentions(name: String) = docs.values.any { doc -> name in SourceText.squash(doc.title) || plain(doc).any { name in it } }
+
+    private companion object {
+        const val MIN_QUOTE = 2
+        const val MOVABLE_QUOTE = 6
+        val names = Regex("SCP-[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*|\\d{3,}", RegexOption.IGNORE_CASE)
+    }
+}
+
+/** 边收边解析：写完的行只处理一次，回答越长也不会越来越慢。 */
+internal class AnswerReader(private val library: SourceLibrary) {
+    private val sections = ArrayList<Pair<String, MutableList<Claim>>>()
+    private var consumed = 0
+
+    /** [answer] 是到目前为止的全部文字。没有 [complete] 时，最后一行可能还没写完，先不处理。 */
+    fun read(answer: String, complete: Boolean = false): List<Section> {
+        if (answer.length < consumed) { // 重新开始的回答
+            sections.clear()
+            consumed = 0
+        }
+        while (true) {
+            val end = answer.indexOf('\n', consumed)
+            if (end < 0) break
+            line(answer.substring(consumed, end).trim())
+            consumed = end + 1
+        }
+        if (complete) {
+            line(answer.substring(consumed).trim())
+            consumed = answer.length
+        }
+        return sections.filter { it.second.isNotEmpty() }.map { Section(it.first, it.second.toList()) }
+    }
+
+    private fun line(line: String) {
+        if (line.isEmpty() || line.startsWith("```")) return
+        if (line.startsWith("#")) {
+            sections += line.trimStart('#').trim().replace("**", "") to ArrayList()
+            return
+        }
+        if (sections.isEmpty()) sections += "" to ArrayList()
+        AnalysisFormat.claim(line, library)?.let { sections.last().second += it }
+    }
 }

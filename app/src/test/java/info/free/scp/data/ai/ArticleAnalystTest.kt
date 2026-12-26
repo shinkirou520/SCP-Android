@@ -167,16 +167,92 @@ class ArticleAnalystTest {
         assertEquals("/m40", result.claims.single().citations.single().link)
     }
 
-    @Test fun stopsAtWhatTheModelCanRead() {
-        val info = ModelInfo("test-model", maxInput = 36) // 折合 25 个字，本文加上乙就满了
-        val small = config.copy(recheck = false, reach = Reach.DEEP, access = config.access.mapValues { it.value.copy(info = info) })
-        val analyst = ArticleAnalyst(AiClient(OkHttpClient()) { }, { link, _ -> mentioned[link].orEmpty() }, { emptyList() }) { pages[it] }
-        replies += 200 to "2|门的来历"
-        replies += 200 to "- 门是红色的。[[A1|一扇红色的门]]"
-        val result = runBlocking { analyst.analyse(small, article, "速览", "概括", emptyList()) { } }
-        assertEquals(listOf("乙"), result.picked.map { it.title })
-        assertTrue(result.note!!, "没有再往下找" in result.note)
+    private fun long(name: String, paragraphs: Int) = (1..paragraphs).joinToString("") { "<p>$name 第 $it 段${"，说的是同一件事".repeat(12)}。</p>" }
+
+    /** 本文、乙、丙、丁都很长，乙又提到戊。[loaded] 记下取过哪些。 */
+    private fun lengthy(config: AiConfig, vararg answers: String, main: Int = 30, history: List<Analysis> = emptyList()): Pair<Analysis, List<String>> {
+        val loaded = java.util.Collections.synchronizedList(ArrayList<String>())
+        val mentions = mapOf("/a" to listOf("/b", "/c", "/d", "/f", "/g"), "/b" to listOf("/e"))
+        val analyst = ArticleAnalyst(AiClient(OkHttpClient()) { }, { link, _ -> mentions[link].orEmpty().map { RelatedDoc(it, "文章$it", 1) } }, { emptyList() }) { link ->
+            loaded += link
+            long(link, 40)
+        }
+        answers.forEach { replies += 200 to it }
+        val page = AnalysisArticle("/a", "甲", long("甲", main))
+        return runBlocking { analyst.analyse(config, page, "速览", "概括", history) { } } to loaded
     }
+
+    private fun limited(maxInput: Int? = null, limits: AiLimits = AiLimits(), reach: Reach = Reach.DEEP) = config.copy(
+        recheck = false, reach = reach, limits = limits, access = config.access.mapValues { it.value.copy(info = maxInput?.let { max -> ModelInfo("test-model", maxInput = max) }) }
+    )
+    private val claim = "- 说的是同一件事。[[A1|说的是同一件事]]"
+
+    @Test fun stopsAtWhatTheModelCanRead() {
+        val (result, loaded) = lengthy(limited(maxInput = 20_000), "1|一\n2|二\n3|三\n4|四\n5|五", claim)
+        assertEquals("放得下的才算读过", listOf("文章/b", "文章/c"), result.picked.map { it.title })
+        assertEquals("放不下就不再下载后面的", setOf("/b", "/c", "/d"), loaded.toSet())
+        assertTrue(result.note!!, "资料已经达到模型一次能读的长度，没有读：文章/d、文章/f、文章/g" in result.note)
+        assertTrue(result.note, "篇幅超过模型一次能读的长度，只用了开头部分：文章/c" in result.note)
+        val sent = Tokens.of(kotlinx.serialization.json.Json.parseToJsonElement(requests.last()).toString())
+        assertTrue("提示词、资料和回答合起来不能超过模型的上限：$sent", sent in 12_000..16_000)
+    }
+
+    @Test fun historyTakesItsShareOfTheWindow() {
+        val old = Analysis("问", listOf(Section("旧", List(70) { Claim("以前说过的话".repeat(12), ClaimKind.FACT) })), emptyList(), emptyList(), "m", false)
+        val (result, _) = lengthy(limited(maxInput = 20_000), "1|一\n2|二", claim, history = listOf(old))
+        assertEquals("历史对话占了地方，资料就少读", listOf("文章/b"), result.picked.map { it.title })
+        assertTrue("历史也算在内", Tokens.of(requests.last()) <= 16_000)
+    }
+
+    @Test fun anArticleThatIsTooLongIsCutAndSaysSo() {
+        val (result, loaded) = lengthy(limited(maxInput = 20_000), claim, main = 400)
+        assertTrue(result.note!!, "只用了开头部分：甲" in result.note && "没有再找相关文章" in result.note)
+        assertEquals("放不下相关文章，就不问也不下载", 1, requests.size)
+        assertEquals(emptyList<String>(), loaded)
+        assertTrue("只有开头部分" in requests.single() && Tokens.of(requests.single()) <= 16_000)
+    }
+
+    @Test fun aSingleHugeParagraphStillGivesTheBeginning() {
+        val analyst = ArticleAnalyst(AiClient(OkHttpClient()) { }, { _, _ -> emptyList() }, { emptyList() }) { null }
+        replies += 200 to claim
+        val page = AnalysisArticle("/a", "甲", "<p>${"说的是同一件事，".repeat(5000)}</p>")
+        val result = runBlocking { analyst.analyse(limited(maxInput = 20_000), page, "速览", "概括", emptyList()) { } }
+        assertEquals(1, result.claims.size)
+        assertTrue(result.note!!, "只用了开头部分" in result.note)
+    }
+
+    @Test fun theUserCanLimitTheNumberOfArticles() {
+        val (result, loaded) = lengthy(limited(limits = AiLimits(articles = 2)), "1|一\n2|二\n3|三", claim)
+        assertEquals(listOf("文章/b", "文章/c"), result.picked.map { it.title })
+        assertEquals(setOf("/b", "/c"), loaded.toSet())
+        assertTrue("告诉模型只能挑几篇", "这次最多挑 2 篇" in requests[0])
+        assertTrue(result.note!!, "已经参考了你设的上限 2 篇相关文章" in result.note)
+    }
+
+    @Test fun theUserCanLimitTheDepth() {
+        val (result, _) = lengthy(limited(limits = AiLimits(depth = 1)), "1|一", claim)
+        assertEquals("乙提到的戊不再问", 2, requests.size)
+        assertTrue(result.note!!, "第 1 层" in result.note)
+    }
+
+    @Test fun theUserCanLimitTheRequests() {
+        val (result, _) = lengthy(limited(limits = AiLimits(requests = 2)), "1|一", claim)
+        assertEquals("一次挑选，一次写作", 2, requests.size)
+        assertTrue(result.note!!, "请求次数到了你设的上限（2 次）" in result.note)
+    }
+
+    @Test fun roomIsKeptForTheSecondCheck() {
+        lengthy(limited(limits = AiLimits(requests = 2)).copy(recheck = true), claim, "1|支持")
+        assertEquals("只剩两次时留给写作和核对，不挑相关文章", listOf("test-model", "check-model"), requests.map(::modelOf))
+    }
+
+    @Test fun theUserCanLimitTheTokens() {
+        val (result, _) = lengthy(limited(limits = AiLimits(tokens = 20_000)), "1|一\n2|二\n3|三", claim)
+        assertTrue(result.note!!, "你设的 token 上限" in result.note)
+        assertTrue("请求本身加上回答不超过上限", requests.sumOf { Tokens.of(it) } <= 20_000)
+    }
+
+    @Test fun nothingIsLimitedByDefault() = assertEquals(AiLimits(null, null, null, null), AiConfig().limits)
 
     /** 五页的文章，每页只链接到下一页；目录里漏了最后一页，第 1 页还有另一个网址。 */
     private fun fivePages(start: String): Pair<Analysis, List<String>> {

@@ -82,6 +82,25 @@ class AnalysisFormatTest {
         assertEquals(1, AnalysisFormat.parse("- 甲乙。[[A2|人员数目]]\n- 还没写", docs, complete = false).single().claims.size)
     }
 
+    /** 一个字一个字地收，每一步显示的都和从头解析一样。 */
+    @Test fun readingAStreamGivesTheSameResultAtEveryStep() {
+        val answer = "- 开头没有小标题。[[A2|不得少于三人]]\n## 甲\n- 需要三个人。[[A2|不得少于三人]]\n\n```\n- 编造。[[A2|没有这句话]]\r\n## 空的\n## 乙\n- 推测：它和 SCP-999 有关。[[A2|人员数目]]\n原文没有提到来历。"
+        val reader = AnswerReader(SourceLibrary(docs))
+        for (length in 0..answer.length) {
+            val partial = answer.take(length)
+            assertEquals("收到 $length 个字", AnalysisFormat.parse(partial, docs, complete = false), reader.read(partial))
+        }
+        assertEquals(AnalysisFormat.parse(answer, docs), reader.read(answer, complete = true))
+        assertEquals("换了一份更短的回答时从头来", 1, reader.read("- 三人。[[A2|不得少于三人]]\n").single().claims.size)
+    }
+
+    @Test fun finishedLinesAreCheckedOnlyOnce() {
+        val reader = AnswerReader(SourceLibrary(docs))
+        val first = reader.read("- 需要三个人。[[A2|不得少于三人]]\n- 还").single().claims.single()
+        val again = reader.read("- 需要三个人。[[A2|不得少于三人]]\n- 还没写完").single().claims.single()
+        assertTrue(first === again)
+    }
+
     @Test fun separatesUnsupportedClaims() {
         val sections = parse("## 甲\n- 需要三个人。[[A2|不得少于三人]]\n- 三个人都会死。[[A2|不得少于三人]]\n## 乙\n- 编造。[[A2|没有这句话]]")
         val pending = sections.flatMap { it.claims }.filter { it.problem == null }

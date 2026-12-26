@@ -20,6 +20,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
@@ -316,6 +317,29 @@ class AiClientTest {
         assertEquals(listOf("x/a", "x/b"), routed.map { it.id })
         assertEquals(listOf("low", "high"), routed[0].levels)
         assertEquals(ThinkingStyle.FIXED, routed[1].style)
+    }
+
+    @Test fun aBrokenStreamIsNotTakenForAnAnswer() {
+        val broken = HttpServer.create(InetSocketAddress("localhost", 0), 0)
+        broken.createContext("/") { exchange ->
+            // 说好有 9999 个字节，写了一半就断开
+            exchange.sendResponseHeaders(200, 9_999)
+            exchange.responseBody.write("data: {\"choices\":[{\"delta\":{\"content\":\"写了一半\"}}]}\n\n".toByteArray())
+            exchange.responseBody.flush()
+            Thread.sleep(200)
+            exchange.close()
+        }
+        broken.start()
+        try {
+            val seen = ArrayList<String>()
+            val access = AiAccess("key", "http://localhost:${broken.address.port}", "m")
+            val config = AiConfig(AiProvider.OPENAI, AiProvider.entries.associateWith { access })
+            val failure = assertThrows(AiException::class.java) { runBlocking { AiClient(OkHttpClient()) { }.complete(config, Effort.LOW, AiPrompt("", "", "")) { seen += it } } }
+            assertEquals("连接中断，回答没有写完", failure.message)
+            assertEquals(listOf("写了一半"), seen)
+        } finally {
+            broken.stop(0)
+        }
     }
 
     @Test fun cancellingClosesTheConnection() = runBlocking {

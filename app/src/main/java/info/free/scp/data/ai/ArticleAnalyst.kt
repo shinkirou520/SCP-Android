@@ -8,7 +8,11 @@ import info.free.scp.util.normalizeLink
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
@@ -82,7 +86,7 @@ class ArticleAnalyst internal constructor(
     private fun textOf(html: String): String = SourceText.paragraphs(html).joinToString("\n").ifEmpty { html }
 
     private suspend fun fetch(links: List<String>): List<Pair<String, String?>> = coroutineScope {
-        val gate = Semaphore(3)
+        val gate = Semaphore(PARALLEL)
         links.map { link -> async { link to gate.withPermit { load(link) } } }.awaitAll()
     }
 
@@ -90,34 +94,48 @@ class ArticleAnalyst internal constructor(
 
     /**
      * 本文和挑中的文章都读入全部分页。相关文章由模型按 [request] 挑选，篇数没有规定：浅度只问一轮，深度在读过的文章里接着找，
-     * 直到模型说够了，或者资料达到模型一次能读的长度。
+     * 直到模型说够了，资料达到模型一次能读的长度，或者到了用户自己设的上限。放不下的文章不下载。
      */
-    suspend fun gather(config: AiConfig, article: AnalysisArticle, request: String, onProgress: (AnalysisProgress) -> Unit): Material {
-        val capacity = config.current.info?.maxInput?.let { (it * CHARS_PER_TOKEN).toInt() }
-        var room = capacity ?: MAIN_LIMIT
+    private suspend fun gather(config: AiConfig, article: AnalysisArticle, request: String, budget: AnalysisBudget, onProgress: (AnalysisProgress) -> Unit): Material {
         val docs = ArrayList<SourceDoc>()
         val picked = ArrayList<Picked>()
         val missing = ArrayList<String>()
         val notes = LinkedHashSet<String>()
         var usage = AiUsage()
 
-        suspend fun add(link: String, title: String, html: String, page: Boolean = false): Boolean {
-            if (room <= 0) return false
-            val doc = withContext(Dispatchers.Default) { source(docs.size, link, title, html, room, page) }
-            room -= doc.paragraphs.sumOf { it.length }
+        /** 放不下时返回 false。正在读的这一页总要放进去，哪怕只有开头。 */
+        fun add(link: String, title: String, html: String, page: Boolean = false): Boolean {
+            val first = docs.isEmpty()
+            val room = if (first) budget.room.coerceAtLeast(AnalysisBudget.LEAST_MAIN) else budget.room
+            val doc = source(docs.size, link, title, html, room, page, first)
+            if (doc.paragraphs.isEmpty() && !first) return false
+            budget.add(doc.paragraphs.sumOf(::cost))
             docs += doc
             return true
         }
 
         suspend fun pick(from: List<RelatedDoc>): List<Pair<RelatedDoc, String>> {
             if (from.isEmpty()) return emptyList()
+            val left = budget.articlesLeft(picked.size)
+            val stop = when {
+                budget.full -> "资料已经达到${budget.reason}，没有再${if (picked.isEmpty()) "找相关文章" else "往下找"}"
+                left == 0 -> "已经参考了你设的上限 ${config.limits.articles} 篇相关文章，没有再往下找"
+                !budget.canAsk() -> "请求次数到了你设的上限（${config.limits.requests} 次），没有再挑选相关文章"
+                else -> null
+            }
+            if (stop != null) {
+                notes += stop
+                return emptyList()
+            }
             onProgress(AnalysisProgress(AnalysisStage.PICKING, read = picked.size))
-            var space = capacity ?: UNKNOWN_LIMIT
-            val offered = from.takeWhile { doc -> (space > 0).also { space -= RelatedPicker.describe(doc).length } }
+            var space = budget.pickSpace
+            val offered = from.takeWhile { doc -> (space > 0).also { space -= Tokens.of(RelatedPicker.describe(doc)) } }
             if (offered.size < from.size) notes += "文中提到的文章太多，只从提到最多的 ${offered.size} 篇里挑选"
-            val reply = client.complete(config, Effort.LOW, RelatedPicker.prompt(article.title, request, offered, config.reach, picked.map { it.title }))
+            val prompt = RelatedPicker.prompt(article.title, request, offered, config.reach, picked.map { it.title }, left.takeIf { config.limits.articles != null })
+            val reply = client.complete(config, Effort.LOW, prompt)
             usage += reply.usage
-            return RelatedPicker.parse(reply.text, offered) ?: emptyList<Pair<RelatedDoc, String>>().also { notes += "模型没有按格式挑选相关文章" }
+            budget.spend(reply.usage)
+            return RelatedPicker.parse(reply.text, offered)?.take(left) ?: emptyList<Pair<RelatedDoc, String>>().also { notes += "模型没有按格式挑选相关文章" }
         }
 
         fun titled(title: String, page: ArticlePage, all: List<ArticlePage>) = if (all.size > 1) "$title（第 ${page.number} 页）" else title
@@ -125,45 +143,52 @@ class ArticleAnalyst internal constructor(
         val self = normalizeLink(article.link)
         if (isPaged(article)) onProgress(AnalysisProgress(AnalysisStage.PAGES))
         val pages = whole(self, article.html) { missing += "本文第 ${it.number} 页" }
-        if (withContext(Dispatchers.Default) { pages.all { SourceText.paragraphs(it.html).isEmpty() } }) {
+        if (pages.all { SourceText.paragraphs(it.html).isEmpty() }) {
             throw AiException("这篇文章的正文里没有文字，可能只有图片，没法分析")
         }
         // 正在读的这一页编号总是 A，其余按页码顺序
         add(self, titled(article.title, pages.first { it.link == self }, pages), article.html)
         val cut = pages.filter { it.link != self }.filterNot { add(it.link, "本文第 ${it.number} 页", it.html, page = true) }
-        if (cut.isNotEmpty()) notes += "本文超过了模型一次能读的长度，没有读：第 ${cut.joinToString("、") { "${it.number}" }} 页"
+        if (cut.isNotEmpty()) notes += "本文超过了${budget.reason}，没有读：第 ${cut.joinToString("、") { "${it.number}" }} 页"
         val own = docs.size
-        // 不知道模型能读多长时，相关文章保守一些；正文不受影响
-        if (capacity == null) room = room.coerceAtMost(UNKNOWN_LIMIT)
+        budget.startRelated()
 
         var pool = candidates(self, pages.joinToString("") { it.html })
         val seen = hashSetOf(ArticlePages.base(self))
+        var layer = 1
         while (true) {
             // 问过没挑的不再问
             val chosen = pick(pool.filter { seen.add(it.link) })
             if (chosen.isNotEmpty()) onProgress(AnalysisProgress(AnalysisStage.READING, read = picked.size))
-            val loaded = fetch(chosen.map { it.first.link }).toMap()
             val fresh = ArrayList<Pair<RelatedDoc, String>>()
             val left = ArrayList<String>()
-            for ((doc, reason) in chosen) {
-                val html = loaded[doc.link]
-                if (html.isNullOrEmpty()) {
-                    missing += doc.title
-                    continue
+            for (batch in chosen.chunked(PARALLEL)) {
+                // 已经放不下了就不用再下载
+                val loaded = if (budget.full) emptyMap() else fetch(batch.map { it.first.link }).toMap()
+                for ((doc, reason) in batch) {
+                    if (budget.full) {
+                        left += doc.title
+                        continue
+                    }
+                    val html = loaded[doc.link]
+                    if (html.isNullOrEmpty()) {
+                        missing += doc.title
+                        continue
+                    }
+                    val all = whole(doc.link, html) { missing += "${doc.title}（第 ${it.number} 页）" }
+                    val unread = all.filterNot { add(it.link, titled(doc.title, it, all), it.html) }
+                    if (unread.size < all.size) picked += Picked(doc.link, doc.title, reason)
+                    unread.mapTo(left) { titled(doc.title, it, all) }
+                    fresh += doc to all.joinToString("") { it.html }
+                    onProgress(AnalysisProgress(AnalysisStage.READING, read = picked.size))
                 }
-                val all = whole(doc.link, html) { missing += "${doc.title}（第 ${it.number} 页）" }
-                val unread = all.filterNot { add(it.link, titled(doc.title, it, all), it.html) }
-                if (unread.size < all.size) picked += Picked(doc.link, doc.title, reason)
-                unread.mapTo(left) { titled(doc.title, it, all) }
-                fresh += doc to all.joinToString("") { it.html }
-                onProgress(AnalysisProgress(AnalysisStage.READING, read = picked.size))
             }
-            if (left.isNotEmpty()) notes += "资料已经达到模型一次能读的长度，没有读：${left.joinToString("、")}"
+            if (left.isNotEmpty()) notes += "资料已经达到${budget.reason}，没有读：${left.joinToString("、")}"
             if (!config.reach.follow || fresh.isEmpty()) break
             val next = fresh.flatMap { (doc, html) -> candidates(doc.link, html) }.filter { it.link !in seen }
             if (next.isEmpty()) break
-            if (room <= 0) {
-                notes += "资料已经达到模型一次能读的长度，没有再往下找"
+            if (!budget.canGoDeeper(layer++)) {
+                notes += "已经找到你设的第 ${config.limits.depth} 层，没有再往下找"
                 break
             }
             pool = next.groupBy { it.link }.values.map { same ->
@@ -171,15 +196,25 @@ class ArticleAnalyst internal constructor(
             }.sortedByDescending { it.count }
         }
         if (missing.isNotEmpty()) notes += "没能取到：${missing.joinToString("、")}"
-        docs.filter { it.shortened }.takeIf { it.isNotEmpty() }?.let { long -> notes += "篇幅过长，只用了开头部分：${long.joinToString("、") { it.title }}" }
+        docs.filter { it.shortened }.takeIf { it.isNotEmpty() }?.let { long ->
+            notes += "篇幅超过${budget.reason}，只用了开头部分：${long.joinToString("、") { it.title }}"
+        }
         return Material(docs, own, picked, usage, notes.toList())
     }
 
-    private fun source(index: Int, link: String, title: String, html: String, limit: Int, page: Boolean): SourceDoc {
+    /** 每段前面还有段号和换行。 */
+    private fun cost(paragraph: String): Int = Tokens.of(paragraph) + PARAGRAPH_EXTRA
+
+    private fun source(index: Int, link: String, title: String, html: String, limit: Int, page: Boolean, force: Boolean): SourceDoc {
         val all = SourceText.paragraphs(html)
         var room = limit
-        val kept = all.takeWhile { paragraph -> (room > 0).also { room -= paragraph.length } }
-        return SourceDoc(AnalysisFormat.letter(index), link, title, kept, kept.size < all.size, page)
+        val kept = all.takeWhile { paragraph ->
+            room -= cost(paragraph)
+            room >= 0
+        }
+        // 整篇只有一大段时，截取这一段的开头，总比一个字都不给好
+        val shown = if (kept.isEmpty() && force && all.isNotEmpty()) listOf(Tokens.head(all[0], limit - PARAGRAPH_EXTRA)) else kept
+        return SourceDoc(AnalysisFormat.letter(index), link, title, shown, shown != all, page)
     }
 
     suspend fun analyse(
@@ -189,21 +224,22 @@ class ArticleAnalyst internal constructor(
         request: String,
         history: List<Analysis>,
         onProgress: (AnalysisProgress) -> Unit
-    ): Analysis {
-        val material = gather(config, article, request, onProgress)
+    ): Analysis = withContext(Dispatchers.Default) {
+        val turns = history.takeLast(MOST_TURNS).map { AiTurn(it.question, AnalysisFormat.replay(it)) }
+        val asked = "$request\n${config.reach.writing}"
+        val budget = AnalysisBudget(config, Tokens.of(AnalysisFormat.SYSTEM) + Tokens.of(asked) + turns.sumOf { Tokens.of(it.question) + Tokens.of(it.answer) })
+        val material = gather(config, article, request, budget, onProgress)
         val docs = material.docs
+        val library = SourceLibrary(docs)
         val level = config.level(config.analysisEffort)
         val read = material.picked.size
         onProgress(AnalysisProgress(AnalysisStage.THINKING, read = read))
-        val prompt = AiPrompt(
-            AnalysisFormat.SYSTEM, AnalysisFormat.material(docs), "$request\n${config.reach.writing}",
-            history.takeLast(MOST_TURNS).map { AiTurn(it.question, AnalysisFormat.replay(it)) }
-        )
-        val reply = client.complete(config, config.analysisEffort, prompt) { partial ->
-            onProgress(AnalysisProgress(AnalysisStage.WRITING, passed(AnalysisFormat.parse(partial, docs, complete = false)), read))
-        }
-        val sections = withContext(Dispatchers.Default) { AnalysisFormat.parse(reply.text, docs) }
+        val prompt = AiPrompt(AnalysisFormat.SYSTEM, AnalysisFormat.material(docs), asked, turns)
+        val reply = write(config, prompt, library) { onProgress(AnalysisProgress(AnalysisStage.WRITING, passed(it), read)) }
+        // 边收边显示的只是预览，收完之后从头完整核对一遍
+        val sections = AnswerReader(library).read(reply.text, complete = true)
         if (sections.isEmpty()) throw AiException("模型没有按要求的格式回答，可以重试或换一个模型")
+        onProgress(AnalysisProgress(AnalysisStage.WRITING, passed(sections), read))
         var usage = material.usage + reply.usage
         var verdicts = emptyMap<Claim, String?>()
         var rechecked = false
@@ -237,25 +273,41 @@ class ArticleAnalyst internal constructor(
         // 整个核对都没做成时在说明里写一次就够了，只有部分缺结果时才逐条标明
         val unchecked = if (rechecked || verdicts.isEmpty()) emptySet() else pending.filterTo(HashSet()) { it !in verdicts }
         val (kept, rejected) = AnalysisFormat.split(sections, verdicts, unchecked)
-        return Analysis(
+        Analysis(
             label, kept, rejected, docs.map { it.title }, config.current.model, rechecked,
             usage.input, usage.output, note.joinToString("；").ifEmpty { null }, material.picked,
             checker?.current?.model?.takeIf { verdicts.isNotEmpty() }, material.pages
         )
     }
 
+    /** 收到的文字交给另一个协程解析，网络线程不等它；来不及处理的中间状态直接跳过。 */
+    private suspend fun write(config: AiConfig, prompt: AiPrompt, library: SourceLibrary, onSections: (List<Section>) -> Unit): AiReply = coroutineScope {
+        val received = MutableStateFlow("")
+        val preview = launch {
+            val reader = AnswerReader(library)
+            var shown = emptyList<Section>()
+            received.collect { text ->
+                val sections = reader.read(text)
+                if (sections != shown) {
+                    shown = sections
+                    onSections(sections)
+                }
+                delay(REFRESH)
+            }
+        }
+        // 解析和最后的完整核对共用 library，要等它停下来
+        client.complete(config, config.analysisEffort, prompt) { received.value = it }.also { preview.cancelAndJoin() }
+    }
+
     private fun passed(sections: List<Section>) = AnalysisFormat.split(sections, emptyMap()).first
 
-    companion object {
-        /** 正文再长也远在各家的上下文之内；这个上限只防异常页面。 */
-        private const val MAIN_LIMIT = 400_000
+    private companion object {
+        const val MOST_TURNS = 4
+        const val PARALLEL = 3
+        const val PARAGRAPH_EXTRA = 5
 
-        /** 接口没有说明能读多长时，相关文章合计最多这么多字。 */
-        private const val UNKNOWN_LIMIT = 120_000
-
-        /** 中文大约一个 token 一个字，留出提示词、思考和误差的余地。 */
-        private const val CHARS_PER_TOKEN = 0.7
-        private const val MOST_TURNS = 4
+        /** 回答每隔多久刷新一次，毫秒。 */
+        const val REFRESH = 120L
     }
 }
 

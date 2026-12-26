@@ -67,7 +67,8 @@ data class AiConfig(
     /** 写完后请 [check] 逐条检查引文是否支持结论。没有选模型时不核对，不拿分析用的模型代替。 */
     val recheck: Boolean = true,
     val check: CheckModel? = null,
-    val reach: Reach = Reach.SHALLOW
+    val reach: Reach = Reach.SHALLOW,
+    val limits: AiLimits = AiLimits()
 ) {
     val current: AiAccess get() = access.getValue(provider)
     val ready: Boolean get() = current.key.isNotBlank() && current.model.isNotBlank()
@@ -117,8 +118,11 @@ object AiSettings {
         searchEffort = prefs.getString("ai_search_effort", null)?.lowercase() ?: Effort.LOW,
         recheck = prefs.getBoolean("ai_recheck", true),
         check = prefs.getString("ai_check", null)?.let { read<CheckModel>(it) },
-        reach = pick(prefs.getString("ai_reach", null), Reach.SHALLOW)
+        reach = pick(prefs.getString("ai_reach", null), Reach.SHALLOW),
+        limits = AiLimits(limit("articles"), limit("depth"), limit("requests"), limit("tokens"))
     )
+
+    private fun limit(name: String): Int? = prefs.getInt("ai_limit_$name", 0).takeIf { it > 0 }
 
     private inline fun <reified T> read(text: String): T? = try {
         json.decodeFromString<T>(text)
@@ -139,6 +143,8 @@ object AiSettings {
             putBoolean("ai_recheck", next.recheck)
             if (next.check == null) remove("ai_check") else putString("ai_check", json.encodeToString(next.check))
             putString("ai_reach", next.reach.name)
+            next.limits.run { mapOf("articles" to articles, "depth" to depth, "requests" to requests, "tokens" to tokens) }
+                .forEach { (name, value) -> if (value == null) remove("ai_limit_$name") else putInt("ai_limit_$name", value) }
         }
     }
 
