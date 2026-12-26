@@ -84,16 +84,18 @@ class DraftRepositoryTest {
 
 }
 
-private class FakeDraftDataSource : DraftDataSource {
+internal class FakeDraftDataSource : DraftDataSource {
     val drafts = mutableMapOf<Int, DraftModel>()
     val savedDrafts = mutableListOf<DraftModel>()
     val deletedDraftIds = mutableListOf<Int>()
+    var failure: Exception? = null
 
     override fun getDraftList(): Flow<List<DraftModel>> = flowOf(drafts.values.toList())
 
-    override fun getDraft(draftId: Int): DraftModel? = drafts[draftId]
+    override fun getDraft(draftId: Int): DraftModel? = failure?.let { throw it } ?: drafts[draftId]
 
     override fun insertDraft(draft: DraftModel): Int {
+        failure?.let { throw it }
         check(draft.draftId == 0)
         val id = (drafts.keys.maxOrNull() ?: 0) + 1
         savedDrafts.add(draft.copy())
@@ -102,7 +104,8 @@ private class FakeDraftDataSource : DraftDataSource {
     }
 
     override fun updateDraft(draft: DraftModel) {
-        check(draft.draftId in drafts)
+        failure?.let { throw it }
+        if (draft.draftId !in drafts) throw DraftDeletedException()
         savedDrafts.add(draft.copy())
         drafts[draft.draftId] = draft.copy()
     }

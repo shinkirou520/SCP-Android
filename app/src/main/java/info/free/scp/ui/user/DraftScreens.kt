@@ -17,13 +17,18 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -39,6 +44,10 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import info.free.scp.Startup
 import info.free.scp.bean.DraftModel
 import info.free.scp.data.draft.DraftRepository
+import info.free.scp.data.draft.DraftSaving
+import info.free.scp.data.draft.DraftSession
+import info.free.scp.data.draft.DraftText
+import info.free.scp.ui.LocalSnackbar
 import info.free.scp.ui.common.Centered
 import info.free.scp.ui.common.ListScreen
 import info.free.scp.ui.common.MessageState
@@ -50,8 +59,6 @@ import info.free.scp.ui.nav.LocalNavigator
 import info.free.scp.ui.nav.Route
 import info.free.scp.util.copyText
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
 private val drafts = DraftRepository()
@@ -91,62 +98,62 @@ fun DraftsScreen() {
     }
     deleting?.let { draft ->
         ScpConfirmDialog("删除草稿", "删除“${draft.title.ifBlank { "无标题" }}”后无法找回。", "删除", "取消", onConfirm = {
-            Startup.scope.launch(draftWriter) { drafts.deleteDraft(draft.draftId) }
+            Startup.scope.launch(draftWriter) {
+                try {
+                    drafts.deleteDraft(draft.draftId)
+                } catch (failure: Exception) {
+                    Startup.report("草稿没有删掉：${failure.message ?: "写入失败"}")
+                }
+            }
             deleting = null
         }, onDismiss = { deleting = null }, destructive = true)
     }
 }
 
 class DraftEditViewModel(id: Int) : ViewModel() {
-    private var saved: DraftModel? = null
-    private var deleted = false
-    private val mutableText = MutableStateFlow<Pair<String, String>?>(null)
+    internal val session = DraftSession(id, drafts, viewModelScope, Startup.scope, draftWriter)
 
-    /** (标题, 正文)；null 表示还在读。 */
-    val text = mutableText.asStateFlow()
-
-    init {
-        viewModelScope.launch(draftWriter) {
-            val draft = drafts.loadDraft(id, "", "")
-            saved = draft
-            mutableText.value = draft.title to draft.content
-        }
-    }
-
-    fun edit(title: String, content: String) {
-        mutableText.value = title to content
-    }
-
-    /** 离开页面或切到后台时调用；没有改动不写。 */
+    /** 离开页面或切到后台时调用。 */
     fun save() {
-        val (title, content) = text.value ?: return
-        Startup.scope.launch(draftWriter) {
-            val current = saved ?: return@launch
-            if (deleted || (current.title == title && current.content == content)) return@launch
-            saved = drafts.saveDraft(current, title, content)
-        }
+        session.save { Startup.report("草稿没有保存下来：${it.message ?: "写入失败"}") }
     }
 
     fun delete() {
-        Startup.scope.launch(draftWriter) {
-            deleted = true
-            saved?.draftId?.takeIf { it > 0 }?.let(drafts::deleteDraft)
-        }
+        session.delete { Startup.report("草稿没有删掉：${it.message ?: "写入失败"}") }
     }
 }
 
 @Composable
 fun DraftEditScreen(id: Int) {
-    val model = viewModel { DraftEditViewModel(id) }
-    val text by model.text.collectAsStateWithLifecycle()
+    // 新草稿存过一次就有了编号；进程被回收后要接着编辑同一篇，而不是再建一篇
+    var draftId by rememberSaveable { mutableIntStateOf(id) }
+    val model = viewModel { DraftEditViewModel(draftId) }
+    val session = model.session
+    val text by session.text.collectAsStateWithLifecycle()
+    val saving by session.saving.collectAsStateWithLifecycle()
+    val unreadable by session.unreadable.collectAsStateWithLifecycle()
     val navigator = LocalNavigator.current
     val context = LocalContext.current
+    val snackbar = LocalSnackbar.current
     var deleting by remember { mutableStateOf(false) }
+    LaunchedEffect(session) { session.draftId.collect { draftId = it } }
     LifecycleStartEffect(model) { onStopOrDispose { model.save() } }
+    LaunchedEffect(saving) {
+        if (saving == DraftSaving.FAILED) {
+            val chosen = snackbar.showSnackbar("草稿没有保存下来，请检查存储空间", "重试", duration = SnackbarDuration.Indefinite)
+            if (chosen == SnackbarResult.ActionPerformed) session.save()
+        }
+    }
+    val status = when (saving) {
+        DraftSaving.SAVED -> "已保存"
+        DraftSaving.PENDING -> "自动保存"
+        DraftSaving.FAILED -> "保存失败"
+        DraftSaving.GONE -> "草稿已被删除，不再保存"
+    }
     Scaffold(
         topBar = {
-            ScpTopBar("编辑草稿", navigator::back, subtitle = text?.let { "${it.second.length} 字 · 自动保存" } ?: " ") {
-                IconButton(onClick = { text?.let { context.copyText(it.first + "\n\n" + it.second) } }) {
+            ScpTopBar("编辑草稿", navigator::back, subtitle = text?.let { "${it.content.length} 字 · $status" } ?: " ") {
+                IconButton(onClick = { text?.let { context.copyText(it.title + "\n\n" + it.content) } }) {
                     Icon(Icons.Outlined.ContentCopy, contentDescription = "复制全文")
                 }
                 IconButton(onClick = { deleting = true }) { Icon(Icons.Outlined.DeleteOutline, contentDescription = "删除草稿") }
@@ -155,16 +162,17 @@ fun DraftEditScreen(id: Int) {
         containerColor = MaterialTheme.colorScheme.background
     ) { padding ->
         Centered(padding) {
+            if (unreadable) MessageState("草稿没有读出来", Modifier.padding(padding), action = "重试", onAction = { session.load() })
             text?.let { (title, content) ->
                 Column(Modifier.fillMaxSize().padding(padding).imePadding()) {
                     val colors = TextFieldDefaults.colors(
                         focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent,
                         focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent
                     )
-                    TextField(title, { model.edit(it, content) }, Modifier.fillMaxWidth(), singleLine = true, colors = colors,
+                    TextField(title, { session.edit(DraftText(it, content)) }, Modifier.fillMaxWidth(), singleLine = true, colors = colors,
                         textStyle = MaterialTheme.typography.titleLarge, placeholder = { Text("标题", style = MaterialTheme.typography.titleLarge) })
                     HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outlineVariant)
-                    TextField(content, { model.edit(title, it) }, Modifier.fillMaxWidth().weight(1f), colors = colors, placeholder = { Text("正文") })
+                    TextField(content, { session.edit(DraftText(title, it)) }, Modifier.fillMaxWidth().weight(1f), colors = colors, placeholder = { Text("正文") })
                 }
             }
         }

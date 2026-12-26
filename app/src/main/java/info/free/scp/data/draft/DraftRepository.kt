@@ -4,6 +4,8 @@ import kotlinx.coroutines.flow.Flow
 import info.free.scp.bean.DraftModel
 import info.free.scp.db.AppInfoDatabase
 
+class DraftDeletedException : IllegalStateException("该草稿已被删除")
+
 interface DraftDataSource {
     fun getDraftList(): Flow<List<DraftModel>>
     fun getDraft(draftId: Int): DraftModel?
@@ -30,7 +32,7 @@ class RoomDraftDataSource : DraftDataSource {
     }
 
     override fun updateDraft(draft: DraftModel) {
-        check(draftDao.update(draft) == 1) { "该草稿已被删除" }
+        if (draftDao.update(draft) != 1) throw DraftDeletedException()
     }
 
     override fun deleteDraft(draftId: Int) {
