@@ -41,6 +41,7 @@ import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -104,6 +105,7 @@ class ScreensTest {
         launch("night", "w411dp-h891dp-night-xhdpi") { phone("SCP-CN-003") }
         launch("tablet", "w1280dp-h800dp-notnight-xhdpi", ::tablet)
         launch("tablet-night", "w800dp-h1280dp-night-xhdpi", ::tablet)
+        launch("landscape", "w891dp-h411dp-land-night-xhdpi", ::landscape)
     }
 
     /** 只有 SCP-CN-002 和它链接的 SCP-173 有离线正文，其余文档走“加载失败”。 */
@@ -311,6 +313,36 @@ class ScreensTest {
         tab("首页")
         tap(hasText("编号、标题或正文"))
         smartSearch()
+    }
+
+    /** 手机横过来够宽，会用双栏，但只有四百多 dp 高；读到一半转回竖屏，网页不能重建。 */
+    private fun landscape() {
+        find(hasText("最近更新"))
+        shot("home")
+        tab("目录")
+        tap(hasText("SCP-CN 系列"))
+        tap(hasText("SCP-CN-002"))
+        find(hasContentDescription("加入待读"))
+        checkArticle()
+        shot("reader")
+        val page = readerPage()
+        val loads = shadowOf(page).lastLoadDataWithBaseURL
+        rotate("w411dp-h891dp-port-night-xhdpi")
+        find(hasText("解读"))
+        assertSame("旋转后还是同一个网页", page, readerPage())
+        assertSame("而且没有重新加载", loads, shadowOf(page).lastLoadDataWithBaseURL)
+        shot("rotated")
+        rotate("w891dp-h411dp-land-notnight-xhdpi")
+        tap(hasContentDescription("全屏阅读"))
+        tap(hasContentDescription("AI 解读"))
+        find(hasSetTextAction())
+        shot("analysis")
+    }
+
+    private fun rotate(qualifiers: String) {
+        RuntimeEnvironment.setQualifiers(qualifiers)
+        rule.runOnUiThread { activity.onConfigurationChanged(activity.resources.configuration) }
+        rule.waitForIdle()
     }
 
     private fun tablet() {
