@@ -223,16 +223,20 @@ class ArticleAnalyst internal constructor(
             try {
                 val check = client.complete(checker, config.check?.effort ?: Effort.LOW, AiPrompt(AnalysisFormat.CHECK_SYSTEM, AnalysisFormat.checkMaterial(pending), "请逐条核对，共 ${pending.size} 条。"))
                 usage += check.usage
-                val found = AnalysisFormat.verdicts(check.text)
+                val found = AnalysisFormat.verdicts(check.text, pending.size)
                 verdicts = pending.withIndex().filter { it.index in found }.associate { (index, claim) -> claim to found[index] }
-                rechecked = found.size >= pending.size
-                if (!rechecked) note = note + "有 ${pending.size - verdicts.size} 条没有得到第二次核对的结果"
+                rechecked = pending.indices.all { it in found }
+                if (!rechecked) {
+                    note = note + ("有 ${pending.size - verdicts.size} 条没有得到第二次核对的结果" + if (check.truncated) "，核对的回答没有写完" else "")
+                }
             } catch (failure: AiException) {
                 // 回答已经拿到了，核对失败不应该让它白费
                 note = note + "第二次核对没有完成：${failure.message?.lineSequence()?.first()}"
             }
         }
-        val (kept, rejected) = AnalysisFormat.split(sections, verdicts)
+        // 整个核对都没做成时在说明里写一次就够了，只有部分缺结果时才逐条标明
+        val unchecked = if (rechecked || verdicts.isEmpty()) emptySet() else pending.filterTo(HashSet()) { it !in verdicts }
+        val (kept, rejected) = AnalysisFormat.split(sections, verdicts, unchecked)
         return Analysis(
             label, kept, rejected, docs.map { it.title }, config.current.model, rechecked,
             usage.input, usage.output, note.joinToString("；").ifEmpty { null }, material.picked,
@@ -277,14 +281,17 @@ class AnalysisStore(private val directory: File) {
             if (items.isEmpty()) file(link).delete()
             else {
                 directory.mkdirs()
-                file(link).writeText(json.encodeToString(Saved(link, items)))
+                // 先写到旁边再换过来，写到一半断电也不会丢掉以前的记录
+                val fresh = File(directory, "${file(link).name}.new")
+                fresh.writeText(json.encodeToString(Saved(link, items)))
+                if (!fresh.renameTo(file(link))) fresh.delete()
             }
         } catch (_: IOException) {
             // 存不下时这次的结果仍然在界面上，只是下次要重新分析
         }
     }
 
-    suspend fun count(): Int = withContext(Dispatchers.IO) { directory.list()?.size ?: 0 }
+    suspend fun count(): Int = withContext(Dispatchers.IO) { directory.list { _, name -> name.endsWith(".json") }?.size ?: 0 }
 
     suspend fun clear() = withContext(Dispatchers.IO) { directory.listFiles().orEmpty().forEach { it.delete() } }
 

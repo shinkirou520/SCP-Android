@@ -15,7 +15,9 @@ data class Claim(
     val kind: ClaimKind,
     val citations: List<Citation> = emptyList(),
     /** 没通过核对的原因；通过时为 null。 */
-    val problem: String? = null
+    val problem: String? = null,
+    /** 做了第二次核对，但没有得到这一条的结果：既不算通过，也不算没通过。 */
+    val unchecked: Boolean = false
 )
 
 @Serializable
@@ -234,15 +236,22 @@ internal object AnalysisFormat {
 
     private val verdict = Regex("^\\s*(\\d+)\\s*[|｜.、:：]\\s*(不支持|支持)\\s*[|｜:：，,]?\\s*(.*)$")
 
-    /** 条目编号 → 不支持的理由；支持的为 null。没给出判断的条目不在结果里。 */
-    fun verdicts(answer: String): Map<Int, String?> = answer.lines().mapNotNull { verdict.matchEntire(it) }.associate { match ->
-        val (number, result, reason) = match.destructured
-        number.toInt() - 1 to if (result == "支持") null else "引文不足以支持：" + reason.trim().ifEmpty { "核对时没有给出理由" }
-    }
+    /**
+     * 条目编号 → 不支持的理由；支持的为 null。一共 [count] 条，编号超出范围的不算数；
+     * 没给出判断的，以及同一条前后说法相反的，都不在结果里，当作没有得到核对结果。
+     */
+    fun verdicts(answer: String, count: Int): Map<Int, String?> = answer.lines().mapNotNull { line ->
+        val (number, result, reason) = verdict.matchEntire(line)?.destructured ?: return@mapNotNull null
+        val index = (number.toIntOrNull() ?: return@mapNotNull null) - 1
+        if (index !in 0 until count) return@mapNotNull null
+        index to if (result == "支持") null else "引文不足以支持：" + reason.trim().ifEmpty { "核对时没有给出理由" }
+    }.groupBy({ it.first }, { it.second }).filterValues { same -> same.all { it == null } || same.none { it == null } }.mapValues { it.value.first() }
 
-    /** 把通过的留在原处，没通过的单独列出。 */
-    fun split(sections: List<Section>, verdicts: Map<Claim, String?>): Pair<List<Section>, List<Claim>> {
-        val judged = sections.map { section -> section.copy(claims = section.claims.map { it.copy(problem = it.problem ?: verdicts[it]) }) }
+    /** 把通过的留在原处，没通过的单独列出。[unchecked] 是送去核对却没有得到结果的。 */
+    fun split(sections: List<Section>, verdicts: Map<Claim, String?>, unchecked: Set<Claim> = emptySet()): Pair<List<Section>, List<Claim>> {
+        val judged = sections.map { section ->
+            section.copy(claims = section.claims.map { it.copy(problem = it.problem ?: verdicts[it], unchecked = it in unchecked) })
+        }
         return judged.map { section -> section.copy(claims = section.claims.filter { it.problem == null }) }.filter { it.claims.isNotEmpty() } to
             judged.flatMap { it.claims }.filter { it.problem != null }
     }

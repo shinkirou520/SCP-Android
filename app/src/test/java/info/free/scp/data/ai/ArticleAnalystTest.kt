@@ -22,8 +22,10 @@ class ArticleAnalystTest {
         createContext("/") { exchange ->
             requests += exchange.requestBody.readBytes().decodeToString()
             val (status, text) = replies.removeFirst()
-            val bytes = """data: {"choices":[{"delta":{"content":${kotlinx.serialization.json.JsonPrimitive(text)}}}]}""".toByteArray()
-            exchange.sendResponseHeaders(status, bytes.size.toLong())
+            // 206 表示写到长度上限被截断
+            val reason = if (status == 206) ",\"finish_reason\":\"length\"" else ""
+            val bytes = """data: {"choices":[{"delta":{"content":${kotlinx.serialization.json.JsonPrimitive(text)}}$reason}]}""".toByteArray()
+            exchange.sendResponseHeaders(if (status == 206) 200 else status, bytes.size.toLong())
             exchange.responseBody.use { it.write(bytes) }
         }
         start()
@@ -78,6 +80,39 @@ class ArticleAnalystTest {
         assertEquals(2, result.claims.size)
         assertFalse(result.rechecked)
         assertTrue(result.note!!, "第二次核对没有完成" in result.note)
+    }
+
+    private val three = "- 门是红色的。[[A1|一扇红色的门]]\n- 门后是海。[[A1|门后是海]]\n- 有红色的门。[[C1|红色的门]]"
+
+    @Test fun missingVerdictsAreNeitherPassedNorFailed() {
+        replies += 200 to PICKS
+        replies += 200 to three
+        replies += 200 to "1|支持\n1|支持\n3|不支持|没有写\n7|支持" // 三行有效编号的数量够了，但缺了第 2 条
+        val result = run()
+        assertFalse("数量对得上不代表都核对了", result.rechecked)
+        assertEquals(listOf("门是红色的。" to false, "门后是海。" to true), result.claims.map { it.text to it.unchecked })
+        assertEquals(listOf("有红色的门。"), result.rejected.map { it.text })
+        assertTrue(result.note!!, "有 1 条没有得到第二次核对的结果" in result.note)
+    }
+
+    @Test fun aTruncatedCheckLeavesTheRestUnchecked() {
+        replies += 200 to PICKS
+        replies += 200 to three
+        replies += 206 to "1|支持\n2|不支"
+        val result = run()
+        assertFalse(result.rechecked)
+        assertEquals(listOf(false, true, true), result.claims.map { it.unchecked })
+        assertTrue(result.note!!, "核对的回答没有写完" in result.note)
+    }
+
+    @Test fun aCompleteCheckIsMarkedAsSuch() {
+        replies += 200 to PICKS
+        replies += 200 to three
+        replies += 200 to "3|支持\n1|支持\n2|支持\n4|不支持|没有这一条"
+        val result = run()
+        assertTrue(result.rechecked)
+        assertEquals(3, result.claims.size)
+        assertTrue(result.claims.none { it.unchecked })
     }
 
     @Test fun followUpsCarryOnlyCheckedClaims() {

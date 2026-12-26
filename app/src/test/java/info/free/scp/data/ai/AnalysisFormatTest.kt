@@ -85,12 +85,20 @@ class AnalysisFormatTest {
     @Test fun separatesUnsupportedClaims() {
         val sections = parse("## 甲\n- 需要三个人。[[A2|不得少于三人]]\n- 三个人都会死。[[A2|不得少于三人]]\n## 乙\n- 编造。[[A2|没有这句话]]")
         val pending = sections.flatMap { it.claims }.filter { it.problem == null }
-        val verdicts = AnalysisFormat.verdicts("1|支持\n2｜不支持｜原文只说了人数\n多余的话")
+        val verdicts = AnalysisFormat.verdicts("1|支持\n2｜不支持｜原文只说了人数\n多余的话", pending.size)
         assertEquals(mapOf(0 to null, 1 to "引文不足以支持：原文只说了人数"), verdicts)
         val (kept, rejected) = AnalysisFormat.split(sections, pending.withIndex().associate { (index, claim) -> claim to verdicts[index] })
         assertEquals(listOf("需要三个人。"), kept.single().claims.map { it.text })
         assertEquals(listOf("三个人都会死。", "编造。"), rejected.map { it.text })
         assertNull(kept.single().claims.single().problem)
+    }
+
+    @Test fun answersThatDoNotAddUpAreNotVerdicts() {
+        assertEquals("编号越界、溢出的不算", mapOf(1 to null), AnalysisFormat.verdicts("0|支持\n2|支持\n3|支持\n99999999999|支持", 2))
+        assertEquals("重复但一致的算一次", mapOf(0 to null), AnalysisFormat.verdicts("1|支持\n1|支持", 2))
+        assertEquals("自相矛盾的当作没有结果", emptyMap<Int, String?>(), AnalysisFormat.verdicts("1|支持\n1|不支持|没写", 2))
+        assertEquals("两次都不支持，取先说的理由", mapOf(0 to "引文不足以支持：甲"), AnalysisFormat.verdicts("1|不支持|甲\n1|不支持|乙", 2))
+        assertEquals("写了一半的行不算", mapOf(0 to null), AnalysisFormat.verdicts("1|支持\n2|不", 2))
     }
 
     @Test fun marksShortenedSources() {

@@ -342,9 +342,11 @@ private fun CardMenu(items: List<Triple<String, ImageVector, () -> Unit>>) {
 
 internal fun checkSummary(item: Analysis): String {
     val quoted = item.claims.count { it.citations.isNotEmpty() }
+    val unchecked = item.claims.count { it.unchecked }
     return when {
         quoted == 0 -> "没有可以引用的原文"
         item.rechecked -> "$quoted 条都找到了原文，并通过了第二次核对"
+        unchecked > 0 -> "$quoted 条都找到了原文，其中 ${quoted - unchecked} 条通过了第二次核对，$unchecked 条没有得到核对结果"
         else -> "$quoted 条都找到了原文"
     }
 }
@@ -388,6 +390,9 @@ private fun ClaimRow(claim: Claim, onCitation: (Citation) -> Unit) {
                 claim.citations.map(::sourceLabel).distinct().joinToString("　"), Modifier.padding(top = 2.dp),
                 style = MonoStyle, fontSize = 12.sp, lineHeight = 18.sp, color = scheme.primary, maxLines = 1, overflow = TextOverflow.Ellipsis
             )
+        }
+        if (claim.unchecked) {
+            Text("没有得到第二次核对的结果", style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
         }
         if (claim.kind == ClaimKind.ABSENT) {
             Text("“没有提到”无法用引文核对，仅供参考", style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
