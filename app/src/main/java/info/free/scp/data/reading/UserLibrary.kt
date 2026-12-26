@@ -76,7 +76,7 @@ object UserLibrary {
         else if (addToLater(link, title)) PreferenceUtil.addPoints(1)
     }
     fun addAllToLater(documents: List<Pair<String, String>>) = write {
-        documents.forEach { (link, title) -> addToLater(link, title) }
+        addAllToLater(documents)
     }
     /** 正文真正显示出来时调用，每次打开只调用一次。 */
     fun recordOpened(link: String, title: String) = write {

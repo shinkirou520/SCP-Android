@@ -18,9 +18,11 @@ internal object RelatedPicker {
         val mentions = SourceText.mentions(html, link).filter { ArticlePages.base(it.link) != own }
         val known = CatalogRepository.byLinks(mentions.flatMap { listOf(ArticlePages.base(it.link), it.link) }.distinct()).associateBy { it.link }
         val paragraphs = SourceText.paragraphs(html)
-        mentions.groupBy { mention -> ArticlePages.base(mention.link).takeIf { it in known } ?: mention.link }.filterKeys { it in known }.map { (target, same) ->
+        val targets = mentions.groupBy { mention -> ArticlePages.base(mention.link).takeIf { it in known } ?: mention.link }.filterKeys { it in known }
+        val tagged = CatalogRepository.tagsOf(targets.keys)
+        targets.map { (target, same) ->
             val entry = known.getValue(target)
-            val tags = CatalogRepository.tagsOf(target).joinToString("、")
+            val tags = tagged[target].orEmpty().joinToString("、")
             RelatedDoc(
                 target, entry.title, same.sumOf { it.count }, listOf(tags, entry.snippet.orEmpty().trim()).filter { it.isNotBlank() }.joinToString("。"),
                 same.flatMap { contexts(paragraphs, it) }.distinct().take(CONTEXTS)

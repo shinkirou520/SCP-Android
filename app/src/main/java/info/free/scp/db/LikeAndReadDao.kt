@@ -4,6 +4,7 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy.Companion.REPLACE
 import androidx.room.Query
+import androidx.room.Transaction
 import info.free.scp.bean.ScpLikeBox
 import info.free.scp.bean.ScpLikeModel
 import kotlinx.coroutines.flow.Flow
@@ -16,17 +17,11 @@ interface LikeAndReadDao {
     @Insert(onConflict = REPLACE)
     fun save(info: ScpLikeModel)
 
-    @Insert(onConflict = REPLACE)
-    fun saveAll(info: List<ScpLikeModel>)
-
     @Query("SELECT * FROM like_table WHERE link = :link LIMIT 1")
     fun getInfoByLink(link: String): ScpLikeModel?
 
     @Query("SELECT * FROM like_table WHERE link = :link LIMIT 1")
     fun observe(link: String): Flow<ScpLikeModel?>
-
-    @Query("SELECT * FROM like_table WHERE `like` = 1 AND boxId = :boxId ORDER BY title")
-    fun getLikeListByBoxId(boxId: Int): List<ScpLikeModel>
 
     /** 旧数据里 boxId 可能是 0 或指向已删除的收藏夹，这些收藏归入默认收藏夹显示。 */
     @Query("SELECT * FROM like_table WHERE `like` = 1 AND (boxId = :boxId OR " +
@@ -57,4 +52,14 @@ interface LikeAndReadDao {
 
     @Query("DELETE FROM like_box_table WHERE id = :boxId")
     fun deleteLikeBoxById(boxId: Int)
+
+    /** 取消收藏过的条目留着原来的 boxId，不用动它们。 */
+    @Query("UPDATE like_table SET boxId = :moveTo, `like` = :keepLiked WHERE `like` = 1 AND boxId = :boxId")
+    fun emptyBox(boxId: Int, moveTo: Int, keepLiked: Boolean): Int
+
+    @Transaction
+    fun deleteBox(boxId: Int, moveTo: Int, keepLiked: Boolean) {
+        emptyBox(boxId, moveTo, keepLiked)
+        deleteLikeBoxById(boxId)
+    }
 }

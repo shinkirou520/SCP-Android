@@ -215,6 +215,8 @@ internal fun SearchContent(
                         mode == SearchMode.SMART -> smart.result?.let { if (it.stage == SmartStage.DONE) "${picks.size} 篇" else it.stage.label }
                         state.keyword.isEmpty() || state.missingDetail -> null
                         state.progress < 1f -> "已找到 ${items.size} 篇，搜索中"
+                        // 找够就停，不再往后扫
+                        state.mode == SearchMode.BODY && items.size >= CatalogRepository.DETAIL_RESULT_LIMIT -> "前 ${items.size} 篇"
                         else -> "${items.size} 篇"
                     }
                     if (status != null) Text(

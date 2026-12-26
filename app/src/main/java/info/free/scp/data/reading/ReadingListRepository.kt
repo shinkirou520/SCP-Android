@@ -12,35 +12,33 @@ import java.util.Date
 interface ReadingListDataSource {
     fun getLikeInfo(link: String): ScpLikeModel?
     fun saveLikeInfo(info: ScpLikeModel)
-    fun saveLikeInfos(info: List<ScpLikeModel>)
     fun getRecord(link: String): ScpRecordModel?
     fun saveRecord(record: ScpRecordModel)
+    fun saveRecords(records: List<ScpRecordModel>)
     fun deleteRecord(link: String, viewType: Int)
     fun clearHistory()
     fun getLikeBoxes(): List<ScpLikeBox>
     fun getLikeBox(boxId: Int): ScpLikeBox?
     fun saveLikeBox(box: ScpLikeBox)
-    fun deleteLikeBox(boxId: Int)
-    fun getLikeListByBoxId(boxId: Int): List<ScpLikeModel>
+    /** 里面的收藏改到 [moveTo]，或者取消收藏，然后删掉收藏夹。要么都做，要么都不做。 */
+    fun deleteLikeBox(boxId: Int, moveTo: Int, keepLiked: Boolean)
 }
 
-class RoomReadingListDataSource : ReadingListDataSource {
-    private val likeDao get() = AppInfoDatabase.getInstance().likeAndReadDao()
-    private val recordDao get() = AppInfoDatabase.getInstance().readRecordDao()
+class RoomReadingListDataSource(private val database: () -> AppInfoDatabase = AppInfoDatabase::getInstance) : ReadingListDataSource {
+    private val likeDao get() = database().likeAndReadDao()
+    private val recordDao get() = database().readRecordDao()
 
     override fun getLikeInfo(link: String) = likeDao.getInfoByLink(normalizeLink(link))
     override fun saveLikeInfo(info: ScpLikeModel) = likeDao.save(info.copy(link = normalizeLink(info.link)))
-    override fun saveLikeInfos(info: List<ScpLikeModel>) =
-        likeDao.saveAll(info.map { it.copy(link = normalizeLink(it.link)) })
     override fun getRecord(link: String) = recordDao.getInfoByLink(normalizeLink(link))
     override fun saveRecord(record: ScpRecordModel) = recordDao.save(record.copy(link = normalizeLink(record.link)))
+    override fun saveRecords(records: List<ScpRecordModel>) = recordDao.saveAll(records.map { it.copy(link = normalizeLink(it.link)) })
     override fun deleteRecord(link: String, viewType: Int) = recordDao.delete(normalizeLink(link), viewType)
     override fun clearHistory() = recordDao.clearHistory()
     override fun getLikeBoxes() = likeDao.getLikeBox()
     override fun getLikeBox(boxId: Int) = likeDao.getLikeBoxById(boxId)
     override fun saveLikeBox(box: ScpLikeBox) = likeDao.saveLikeBox(box)
-    override fun deleteLikeBox(boxId: Int) = likeDao.deleteLikeBoxById(boxId)
-    override fun getLikeListByBoxId(boxId: Int) = likeDao.getLikeListByBoxId(boxId)
+    override fun deleteLikeBox(boxId: Int, moveTo: Int, keepLiked: Boolean) = likeDao.deleteBox(boxId, moveTo, keepLiked)
 }
 
 /** 收藏、已读、待读和历史的写入规则。同步执行，界面通过 [UserLibrary] 在 IO 线程调用。 */
@@ -75,6 +73,11 @@ class ReadingListRepository(
         return !known
     }
 
+    fun addAllToLater(documents: List<Pair<String, String>>) {
+        val time = now()
+        dataSource.saveRecords(documents.map { (link, title) -> ScpRecordModel(link, title, LATER_TYPE, time) })
+    }
+
     fun removeFromLater(link: String) = dataSource.deleteRecord(link, LATER_TYPE)
 
     fun removeFromHistory(link: String) = dataSource.deleteRecord(link, HISTORY_TYPE)
@@ -100,14 +103,12 @@ class ReadingListRepository(
         dataSource.getLikeBox(boxId)?.let { dataSource.saveLikeBox(it.copy(name = name.trim())) }
     }
 
-    fun deleteLikeBoxAndClear(boxId: Int) = emptyBox(boxId) { it.copy(boxId = UNFILED_BOX_ID, like = false) }
+    fun deleteLikeBoxAndClear(boxId: Int) {
+        if (boxId != DEFAULT_BOX_ID) dataSource.deleteLikeBox(boxId, moveTo = UNFILED_BOX_ID, keepLiked = false)
+    }
 
-    fun deleteLikeBoxAndMoveToDefault(boxId: Int) = emptyBox(boxId) { it.copy(boxId = DEFAULT_BOX_ID) }
-
-    private fun emptyBox(boxId: Int, change: (ScpLikeModel) -> ScpLikeModel) {
-        if (boxId == DEFAULT_BOX_ID) return
-        dataSource.saveLikeInfos(dataSource.getLikeListByBoxId(boxId).map(change))
-        dataSource.deleteLikeBox(boxId)
+    fun deleteLikeBoxAndMoveToDefault(boxId: Int) {
+        if (boxId != DEFAULT_BOX_ID) dataSource.deleteLikeBox(boxId, moveTo = DEFAULT_BOX_ID, keepLiked = true)
     }
 
     companion object {

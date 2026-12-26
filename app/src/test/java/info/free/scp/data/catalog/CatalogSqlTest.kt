@@ -124,11 +124,26 @@ class CatalogSqlTest {
     @Test
     fun hotQueriesUseIndexes() {
         val entry = entries(sql.byLink("/scp-173")).single()
-        listOf(sql.byLink("/scp-173"), sql.next(entry), sql.previous(entry), sql.entries(Category.SERIES, "3"), sql.byTag("原创"), sql.pagesOf("/scp-6500"))
+        listOf(sql.byLink("/scp-173"), sql.next(entry), sql.previous(entry), sql.entries(Category.SERIES, "3"), sql.byTag("原创"), sql.pagesOf("/scp-6500"),
+            sql.tagsOf(listOf("/scp-173", "/scp-096")), sql.linksOf(setOf(1)))
             .forEach { query ->
                 val plan = rows(SqlQuery("EXPLAIN QUERY PLAN " + query.sql, *query.args.toTypedArray())) { getString("detail") }
                 assertTrue(plan.joinToString(), plan.none { it.startsWith("SCAN") })
             }
+    }
+
+    @Test
+    fun tagsOfManyDocumentsMatchOneByOne() {
+        val links = entries(sql.byTag("原创")).take(300).map { it.link } + "/没有这一篇"
+        val together = rows(sql.tagsOf(links)) { getString("link") to getString("tag") }.groupBy({ it.first }, { it.second })
+        links.forEach { link -> assertEquals(link, rows(sql.tagsOf(link)) { getString("name") }, together[link].orEmpty()) }
+    }
+
+    @Test
+    fun linksOfTypesCoverTheCategory() {
+        val links = rows(sql.linksOf(Category.TALES_CN.types.toSet())) { getString("link") }
+        assertEquals(entries(sql.entries(Category.TALES_CN, null)).map { it.link }.toSet(), links.toSet())
+        assertEquals(links.size, links.toSet().size)
     }
 
     companion object {

@@ -13,6 +13,10 @@ interface ReadRecordDao {
     @Insert(onConflict = REPLACE)
     fun save(info: ScpRecordModel)
 
+    /** 整批在一个事务里，界面也只刷新一次。 */
+    @Insert(onConflict = REPLACE)
+    fun saveAll(info: List<ScpRecordModel>)
+
     @Query("SELECT * FROM records WHERE link = :link LIMIT 1")
     fun getInfoByLink(link: String): ScpRecordModel?
 

@@ -49,7 +49,8 @@ class SmartSearch(private val client: AiClient = AiClient(), private val catalog
         result = result.copy(stage = SmartStage.RANKING, candidates = candidates.size)
         if (candidates.isEmpty()) return result.copy(stage = SmartStage.DONE)
         onProgress(result)
-        val described = candidates.map { it to catalog.tagsOf(it.link) }
+        val tagged = catalog.tagsOf(candidates.map { it.link })
+        val described = candidates.map { it to tagged[it.link].orEmpty() }
         val ranked = client.complete(config, config.searchEffort, SearchFormat.rankPrompt(question, described)) { partial ->
             onProgress(result.copy(hits = SearchFormat.hits(partial, candidates, complete = false)))
         }
@@ -71,12 +72,14 @@ class SmartSearch(private val client: AiClient = AiClient(), private val catalog
         }
         plan.words.take(FULL_TEXT_WORDS).forEach { word -> catalog.inBody(word).forEach { scores.merge(it, 1.5, Double::plus) } }
         plan.excluded.forEach { tag -> scores.keys -= catalog.taggedWith(tag).keys }
-        val order = scores.entries.sortedByDescending { (link, score) -> score + (ratings[link] ?: 0).coerceIn(0, 500) / 500.0 }.map { it.key }
+        // 先按范围筛，再取前面的，否则范围内的文章会被范围外的挤掉
         val types = plan.categories.flatMap { it.types }.toSet()
-        val listed = catalog.byLinks(plan.numbers + order.take(WIDE)).distinctBy { it.link }
-        val exact = plan.numbers.toSet()
+        if (types.isNotEmpty()) scores.keys.retainAll(catalog.linksOf(types))
+        // 分数相同时按链接排，同样的描述每次得到同样的候选
+        val order = scores.entries.map { (link, score) -> link to score + (ratings[link] ?: 0).coerceIn(0, 500) / 500.0 }
+            .sortedWith(compareByDescending<Pair<String, Double>> { it.second }.thenBy { it.first }).map { it.first }
         // 直接点名的文档不受范围限制，由下一步决定去留
-        return listed.filter { types.isEmpty() || it.type in types || it.link in exact }.take(CANDIDATES)
+        return catalog.byLinks(plan.numbers + order.take(WIDE)).distinctBy { it.link }.take(CANDIDATES)
     }
 
     private companion object {
@@ -92,7 +95,8 @@ class SmartSearch(private val client: AiClient = AiClient(), private val catalog
 /** 智能搜索用到的目录查询；链接 → 评分。 */
 interface SmartCatalog {
     suspend fun tags(): Map<String, Int>
-    suspend fun tagsOf(link: String): List<String>
+    suspend fun tagsOf(links: List<String>): Map<String, List<String>>
+    suspend fun linksOf(types: Set<Int>): Set<String>
     suspend fun taggedWith(tag: String): Map<String, Int>
     suspend fun titled(word: String): Map<String, Int>
     suspend fun described(word: String): Map<String, Int>
@@ -102,7 +106,8 @@ interface SmartCatalog {
 
 private object AppCatalog : SmartCatalog {
     override suspend fun tags() = CatalogRepository.tags()
-    override suspend fun tagsOf(link: String) = CatalogRepository.tagsOf(link)
+    override suspend fun tagsOf(links: List<String>) = CatalogRepository.tagsOf(links)
+    override suspend fun linksOf(types: Set<Int>) = CatalogRepository.linksOf(types)
     override suspend fun taggedWith(tag: String) = CatalogRepository.ratingsByTag(tag)
     override suspend fun titled(word: String) = CatalogRepository.ratingsByTitle(word)
     override suspend fun described(word: String) = CatalogRepository.ratingsBySnippet(word)

@@ -81,14 +81,15 @@ class ReadingListRepositoryTest {
             ScpLikeModel("/scp-008", "SCP-008", like = true, hasRead = true, boxId = 2)
         )
         val source = FakeReadingListDataSource().apply {
-            likesByBoxId[2] = likes
+            likes.forEach { likeInfo[it.link] = it }
         }
         val repository = ReadingListRepository(source)
 
         repository.deleteLikeBoxAndClear(2)
 
-        assertEquals(listOf(0, 0), source.savedLikeInfoBatches.single().map { it.boxId })
-        assertTrue(source.savedLikeInfoBatches.single().none { it.like })
+        assertEquals(listOf(0, 0), source.likeInfo.values.map { it.boxId })
+        assertTrue(source.likeInfo.values.none { it.like })
+        assertEquals("已读标记不受影响", listOf(false, true), source.likeInfo.values.map { it.hasRead })
         assertEquals(listOf(2), source.deletedLikeBoxIds)
     }
 
@@ -98,14 +99,14 @@ class ReadingListRepositoryTest {
             ScpLikeModel("/scp-009", "SCP-009", like = true, hasRead = false, boxId = 3)
         )
         val source = FakeReadingListDataSource().apply {
-            likesByBoxId[3] = likes
+            likes.forEach { likeInfo[it.link] = it }
         }
         val repository = ReadingListRepository(source)
 
         repository.deleteLikeBoxAndMoveToDefault(3)
 
-        assertEquals(1, source.savedLikeInfoBatches.single().single().boxId)
-        assertTrue(source.savedLikeInfoBatches.single().single().like)
+        assertEquals(1, source.likeInfo.values.single().boxId)
+        assertTrue(source.likeInfo.values.single().like)
         assertEquals(listOf(3), source.deletedLikeBoxIds)
     }
 
@@ -202,6 +203,15 @@ class ReadingListRepositoryTest {
     }
 
     @Test
+    fun addingAListToLaterMovesEverythingAtOnce() {
+        val source = FakeReadingListDataSource().apply { records["/a"] = ScpRecordModel("/a", "甲", HISTORY_TYPE) }
+
+        ReadingListRepository(source).addAllToLater(listOf("/a" to "甲", "/b" to "乙"))
+
+        assertEquals(mapOf("/a" to LATER_TYPE, "/b" to LATER_TYPE), source.records.mapValues { it.value.viewListType })
+    }
+
+    @Test
     fun createLikeBoxSavesRequestedName() {
         val source = FakeReadingListDataSource()
         val repository = ReadingListRepository(source)
@@ -216,8 +226,6 @@ private class FakeReadingListDataSource : ReadingListDataSource {
     val likeInfo = mutableMapOf<String, ScpLikeModel>()
     val records = mutableMapOf<String, ScpRecordModel>()
     val savedLikeBoxes = mutableListOf<ScpLikeBox>()
-    val likesByBoxId = mutableMapOf<Int, List<ScpLikeModel>>()
-    val savedLikeInfoBatches = mutableListOf<List<ScpLikeModel>>()
     val deletedLikeBoxIds = mutableListOf<Int>()
     var historyCleared = false
 
@@ -227,16 +235,13 @@ private class FakeReadingListDataSource : ReadingListDataSource {
         likeInfo[info.link] = info
     }
 
-    override fun saveLikeInfos(info: List<ScpLikeModel>) {
-        savedLikeInfoBatches.add(info)
-        info.forEach { likeInfo[it.link] = it }
-    }
-
     override fun getRecord(link: String): ScpRecordModel? = records[link]
 
     override fun saveRecord(record: ScpRecordModel) {
         records[record.link] = record
     }
+
+    override fun saveRecords(records: List<ScpRecordModel>) = records.forEach(::saveRecord)
 
     override fun deleteRecord(link: String, viewType: Int) {
         if (records[link]?.viewListType == viewType) {
@@ -257,12 +262,9 @@ private class FakeReadingListDataSource : ReadingListDataSource {
         savedLikeBoxes.add(box)
     }
 
-    override fun deleteLikeBox(boxId: Int) {
+    override fun deleteLikeBox(boxId: Int, moveTo: Int, keepLiked: Boolean) {
+        likeInfo.replaceAll { _, row -> if (row.like && row.boxId == boxId) row.copy(boxId = moveTo, like = keepLiked) else row }
         deletedLikeBoxIds.add(boxId)
         savedLikeBoxes.removeAll { it.id == boxId }
-    }
-
-    override fun getLikeListByBoxId(boxId: Int): List<ScpLikeModel> {
-        return likesByBoxId[boxId].orEmpty()
     }
 }

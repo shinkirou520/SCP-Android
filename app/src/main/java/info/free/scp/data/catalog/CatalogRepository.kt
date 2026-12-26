@@ -8,12 +8,10 @@ import info.free.scp.db.ScpDatabase
 import info.free.scp.util.normalizeLink
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.channelFlow
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 
 /** 目录、标签和正文检索的唯一入口。所有方法都在 IO 线程执行，并等待启动阶段的目录安装完成。 */
@@ -29,7 +27,7 @@ object CatalogRepository {
     private fun session(): Session? {
         cached?.let { return it }
         val dao = ScpDatabase.getInstance()?.scpDao() ?: return null
-        val tables = dao.tableNames(SimpleSQLiteQuery("SELECT name FROM sqlite_master WHERE type = 'table'"))
+        val tables = dao.names(SimpleSQLiteQuery("SELECT name FROM sqlite_master WHERE type = 'table'"))
         return Session(dao, "scp_page" in tables, "scp_tag" in tables).also { cached = it }
     }
 
@@ -109,42 +107,33 @@ object CatalogRepository {
     }
 
     /**
-     * 全文搜索：把正文库按 rowid 切片并行扫描，每扫完一片就推送累计结果和进度，取消时不再开始新的切片。
-     * 不建全文索引，不占额外空间。
+     * 全文搜索：把正文库按 rowid 切片并行扫描，边扫边推送累计结果和进度，见 [orderedScan]。
+     * 不建全文索引，不占额外空间；为什么这样选见 docs/search-performance.md。
      */
-    fun searchDetail(keyword: String): Flow<DetailSearch> = channelFlow {
+    fun searchDetail(keyword: String): Flow<DetailSearch> = flow {
         Startup.await()
-        withContext(Dispatchers.IO) {
-            val dao = DetailDatabase.getInstance()?.detailDao()
-            val last = dao?.maxRowId() ?: 0L
-            if (dao == null || last == 0L) {
-                send(DetailSearch(emptyList(), 1f))
-                return@withContext
-            }
-            send(DetailSearch(emptyList(), 0f))
-            val slices = detailSlices(last)
-            val workers = Semaphore(SEARCH_WORKERS)
-            val merging = Mutex()
-            val found = sortedMapOf<Int, List<String>>()
-            var entries = emptyList<CatalogEntry>()
-            slices.forEachIndexed { index, range ->
-                launch {
-                    val hits = workers.withPermit { dao.linksContaining(keyword.trim(), range.first, range.last) }
-                    merging.withLock {
-                        found[index] = hits
-                        if (hits.isNotEmpty() && entries.size < DETAIL_RESULT_LIMIT) {
-                            entries = byLinks(found.values.flatten().map { normalizeLink(it) }.distinct()
-                                .take(DETAIL_RESULT_LIMIT))
-                        }
-                        send(DetailSearch(entries, found.size.toFloat() / slices.size))
-                    }
-                }
-            }
-        }
+        val word = keyword.trim()
+        val dao = DetailDatabase.getInstance()?.detailDao()
+        val last = dao?.maxRowId() ?: 0L
+        if (dao == null || word.isEmpty()) emit(DetailSearch(emptyList(), 1f))
+        else emitAll(orderedScan(
+            detailSlices(last), DETAIL_RESULT_LIMIT, SEARCH_WORKERS,
+            read = { dao.containing(word, it) },
+            resolve = { links -> byLinks(links.map { normalizeLink(it) }.distinct()) }
+        ).map { DetailSearch(it.entries, it.progress) })
+    }.flowOn(Dispatchers.IO)
+
+    /** [links] 各自的标签，一次查完；没有标签的不在结果里。 */
+    suspend fun tagsOf(links: Collection<String>): Map<String, List<String>> = query(emptyMap()) {
+        if (!hasTags) emptyMap()
+        else links.map { normalizeLink(it) }.distinct().chunked(500).flatMap { dao.linkTags(sql.tagsOf(it).toSqlite()) }.groupBy({ it.link }, { it.tag })
     }
 
+    /** 属于这些类型的全部链接。 */
+    suspend fun linksOf(types: Set<Int>): Set<String> = query(emptySet()) { dao.names(sql.linksOf(types).toSqlite()).toHashSet() }
+
     private const val SEARCH_WORKERS = 4
-    private const val DETAIL_RESULT_LIMIT = 500
+    const val DETAIL_RESULT_LIMIT = 500
 }
 
 private fun SqlQuery.toSqlite() = SimpleSQLiteQuery(sql, args.toTypedArray())

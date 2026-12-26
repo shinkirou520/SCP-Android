@@ -50,11 +50,13 @@ class SmartSearchTest {
 
     @After fun stop() = server.stop(0)
 
-    private object Fake : SmartCatalog {
+    private open class FakeCatalog : SmartCatalog {
+        var tagQueries = 0
         val entries = listOf("/both", "/tagged", "/joke", "/titled", "/scp-055").map { CatalogEntry(it.hashCode(), 0, "标题$it", it, ScpType.SAVE_SERIES, snippet = "摘要") } +
             CatalogEntry(9, 0, "故事", "/tale", ScpType.SAVE_TALES)
         override suspend fun tags() = mapOf("逆模因" to 500, "搞笑" to 900, "冷门" to 3)
-        override suspend fun tagsOf(link: String) = listOf("逆模因")
+        override suspend fun tagsOf(links: List<String>) = links.associateWith { listOf("逆模因") }.also { tagQueries++ }
+        override suspend fun linksOf(types: Set<Int>) = entries.filter { it.type in types }.map { it.link }.toSet()
         override suspend fun taggedWith(tag: String) = when (tag) {
             "逆模因" -> mapOf("/tagged" to 900, "/both" to 1, "/joke" to 5, "/tale" to 5)
             else -> mapOf("/joke" to 5)
@@ -71,11 +73,33 @@ class SmartSearchTest {
         replies += "标签：逆模因\n排除：搞笑\n关键词：遗忘\n编号：SCP-055、SCP-9999\n范围：SCP 系列"
         replies += "2|标题和标签都对得上\n1|编号吻合"
         val stages = ArrayList<SmartStage>()
-        val result = SmartSearch(AiClient(OkHttpClient()) { }, Fake).search(config, "看过就忘的怪物") { stages += it.stage }
+        val catalog = FakeCatalog()
+        val result = SmartSearch(AiClient(OkHttpClient()) { }, catalog).search(config, "看过就忘的怪物") { stages += it.stage }
         assertEquals("点名的在前，其余按命中条件排列；排除的、范围外的、不存在的都不在", 4, result.candidates)
         assertEquals(listOf("/both", "/scp-055"), result.hits.map { it.entry.link })
         assertEquals(listOf(SmartStage.PLANNING, SmartStage.LOOKING, SmartStage.RANKING), stages.distinct())
         assertTrue("看过就忘的怪物" in requests[0] && "看过就忘的怪物" in requests[1])
         assertFalse("冷门标签不进提示词", "冷门" in requests[0])
+        assertEquals("标签一次查完，不逐篇查", 1, catalog.tagQueries)
+    }
+
+    @Test fun theChosenCategoryIsNotCrowdedOutByOthers() = runBlocking {
+        val access = AiAccess("key", "http://localhost:${server.address.port}", "search-model")
+        val config = AiConfig(AiProvider.OPENAI, AiProvider.entries.associateWith { access })
+        // 1000 篇故事评分都更高，读者要的是 SCP 系列
+        val all = (1..1000).map { CatalogEntry(it, it, "故事 $it", "/tale-$it", ScpType.SAVE_TALES) } + (1..70).map { CatalogEntry(2000 + it, it, "SCP $it", "/scp-$it", ScpType.SAVE_SERIES) }
+        val catalog = object : FakeCatalog() {
+            override suspend fun taggedWith(tag: String) = all.shuffled().associate { it.link to if (it.type == ScpType.SAVE_TALES) 400 else 3 }
+            override suspend fun titled(word: String) = emptyMap<String, Int>()
+            override suspend fun linksOf(types: Set<Int>) = all.filter { it.type in types }.map { it.link }.toSet()
+            override suspend fun byLinks(links: List<String>) = links.mapNotNull { link -> all.firstOrNull { it.link == link } }
+        }
+        val prompts = List(2) {
+            replies += "标签：逆模因\n范围：SCP 系列"
+            replies += "1|符合"
+            assertEquals(60, SmartSearch(AiClient(OkHttpClient()) { }, catalog).search(config, "找一篇") { }.candidates)
+            requests.last()
+        }
+        assertEquals("分数都相同时顺序也固定", prompts[0], prompts[1])
     }
 }
