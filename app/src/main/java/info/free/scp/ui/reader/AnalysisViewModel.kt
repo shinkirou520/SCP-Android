@@ -2,7 +2,6 @@ package info.free.scp.ui.reader
 
 import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
-import androidx.lifecycle.viewModelScope
 import info.free.scp.ScpApplication
 import info.free.scp.data.ai.AiException
 import info.free.scp.data.ai.AiSettings
@@ -13,12 +12,12 @@ import info.free.scp.data.ai.AnalysisStage
 import info.free.scp.data.ai.AnalysisStore
 import info.free.scp.data.ai.AnalysisTask
 import info.free.scp.data.ai.ArticleAnalyst
+import info.free.scp.ui.common.launchGuarded
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
@@ -58,7 +57,8 @@ class AnalysisViewModel internal constructor(
     fun prepare(article: AnalysisArticle) {
         if (prepared == article) return
         prepared = article
-        viewModelScope.launch {
+        // 整理失败不影响提问，只是看不到提到了几篇
+        launchGuarded({ mutableState.update { state -> state.copy(related = state.related ?: 0) } }) {
             val related = analyst.related(article).size
             val paged = analyst.isPaged(article)
             val length = withContext(Dispatchers.Default) { analyst.length(article) }
@@ -74,7 +74,8 @@ class AnalysisViewModel internal constructor(
         mutableState.update {
             it.copy(failure = null, running = AnalysisUiState.Running(request.label, AnalysisProgress(AnalysisStage.PICKING)))
         }
-        work = viewModelScope.launch {
+        val fail = { reason: String -> mutableState.update { it.copy(failure = AnalysisUiState.Failure(request, reason)) } }
+        work = launchGuarded({ fail("分析时出错，可以重试：${it.message ?: it.javaClass.simpleName}") }) {
             try {
                 val result = analyst.analyse(config, article, request.label, request.text, state.value.items) { progress ->
                     mutableState.update { it.copy(running = it.running?.copy(progress = progress)) }
@@ -82,7 +83,7 @@ class AnalysisViewModel internal constructor(
                 mutableState.update { it.copy(items = it.items + result) }
                 store.save(article.link, state.value.items)
             } catch (failure: AiException) {
-                mutableState.update { it.copy(failure = AnalysisUiState.Failure(request, failure.message.orEmpty())) }
+                fail(failure.message.orEmpty())
             } finally {
                 mutableState.update { it.copy(running = null) }
             }
@@ -96,7 +97,7 @@ class AnalysisViewModel internal constructor(
     fun remove(item: Analysis) {
         val article = prepared ?: return
         mutableState.update { it.copy(items = it.items - item) }
-        viewModelScope.launch { store.save(article.link, state.value.items) }
+        launchGuarded { store.save(article.link, state.value.items) }
     }
 }
 

@@ -2,6 +2,7 @@ package info.free.scp.ui.home
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import info.free.scp.ui.common.launchGuarded
 import info.free.scp.SCPConstants.ScpType
 import info.free.scp.bean.ScpRecordModel
 import info.free.scp.data.catalog.CatalogEntry
@@ -41,7 +42,7 @@ class HomeViewModel : ViewModel() {
     fun loadFeed() {
         loadingFeed?.cancel()
         mutableFeed.update { it.beginLoad() }
-        loadingFeed = viewModelScope.launch {
+        loadingFeed = launchGuarded {
             launch {
                 val created = FeedRepository.page(FeedKind.LATEST_CREATED, 1)
                 mutableFeed.update { it.copy(create = it.create.finish(created)) }
@@ -59,7 +60,7 @@ class HomeViewModel : ViewModel() {
     }
 
     fun shufflePicks() {
-        viewModelScope.launch {
+        launchGuarded {
             mutablePicks.value = CatalogRepository.random(
                 listOf(ScpType.SAVE_SERIES, ScpType.SAVE_SERIES_CN, ScpType.SAVE_TALES, ScpType.SAVE_TALES_CN), 4)
         }

@@ -38,8 +38,9 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
+import info.free.scp.Startup
+import info.free.scp.ui.common.launchGuarded
 import info.free.scp.data.catalog.CatalogEntry
 import info.free.scp.data.catalog.CatalogGroup
 import info.free.scp.data.catalog.CatalogRepository
@@ -66,7 +67,6 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.launch
 
 enum class DocOrder(val label: String) {
     DEFAULT("默认顺序"), REVERSED("倒序"), RATING("评分从高到低"), NEWEST("最近发布");
@@ -99,7 +99,7 @@ class DocListViewModel(private val category: Category) : ViewModel() {
     private var loading: Job? = null
 
     init {
-        viewModelScope.launch {
+        launchGuarded {
             val groups = CatalogRepository.groups(category)
             mutableState.update { it.copy(groups = groups) }
             // 编号系列一次只读一千篇；其他分类默认显示全部
@@ -110,7 +110,10 @@ class DocListViewModel(private val category: Category) : ViewModel() {
     fun select(group: String?) {
         loading?.cancel()
         mutableState.update { it.copy(group = group, entries = null) }
-        loading = viewModelScope.launch {
+        loading = launchGuarded({
+            Startup.report("目录没有读出来：${it.message ?: it.javaClass.simpleName}")
+            mutableState.update { state -> state.copy(entries = emptyList()) }
+        }) {
             val entries = CatalogRepository.entries(category, group)
             mutableState.update { it.copy(entries = entries) }
         }

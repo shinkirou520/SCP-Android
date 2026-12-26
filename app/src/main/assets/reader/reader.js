@@ -346,7 +346,7 @@
     Array.prototype.slice.call(node.children).forEach(function (child) { if (guess(child) > 3000) inner(child); });
   }
   /* 空闲时逐段量出真实高度，进度条和滚动条就准了；一次只量一两段，不挡滚动 */
-  var measuring = 0, scrolledAt = -1000, whole = false;
+  var measuring = 0, scrolledAt = -1000, whole = false, before = null;
   function measureParts() {
     var run = ++measuring, next = 0;
     /* 先里后外：外层的高度由里层的高度加起来 */
@@ -519,12 +519,15 @@
   }
   function restore() {
     if (!restoring || touched) return;
-    var saved = (restoring.anchor || '').split(':'), el = blockList()[+saved[0]];
+    goTo(restoring);
+  }
+  function goTo(place) {
+    var saved = (place.anchor || '').split(':'), el = blockList()[+saved[0]];
     if (saved.length === 2 && el) {
       reveal(el, true);
       window.scrollTo(0, el.getBoundingClientRect().top + window.scrollY - +saved[1]);
-      if (restoring.fraction > 0) settleAt(el, +saved[1]);
-    } else window.scrollTo(0, restoring.fraction * (root.scrollHeight - window.innerHeight));
+      if (place.fraction > 0) settleAt(el, +saved[1]);
+    } else window.scrollTo(0, place.fraction * (root.scrollHeight - window.innerHeight));
   }
   /* 滚动时只记时间；停下来以后才算一次位置 */
   var waiting = false;
@@ -637,11 +640,12 @@
     quote: function (text) { return showQuote(text); },
     top: function () { touched = true; touches++; window.scrollTo({ top: 0, behavior: window.scrollY < 12000 ? 'smooth' : 'auto' }); },
     expandAll: function () { $$('.collapsible-block').forEach(function (block) { setFold(block, true); }); measureParts(); },
-    /* 截长图前把全部段落和图片都排出来；返回还没加载完的图片数 */
+    /* 截长图前把全部段落和图片都排出来；返回还没加载完的图片数。结束后回到原来读到的地方 */
     whole: function (on) {
+      if (on && !whole) before = position();
       whole = on;
       $$('.r-sec, .r-sub').forEach(function (part) { part.style.contentVisibility = on ? 'visible' : ''; });
-      if (!on) { measureParts(); return 0; }
+      if (!on) { if (before) goTo(before); before = null; measureParts(); return 0; }
       return $$('img', main()).filter(function (img) { img.loading = 'eager'; return img.checkVisibility() && !img.complete; }).length;
     },
     text: function () { return main().innerText; }

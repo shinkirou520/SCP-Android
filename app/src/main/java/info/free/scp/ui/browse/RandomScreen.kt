@@ -23,8 +23,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
+import info.free.scp.ui.common.launchGuarded
 import info.free.scp.SCPConstants.ScpType
 import info.free.scp.data.catalog.CatalogRepository
 import info.free.scp.ui.common.Centered
@@ -36,7 +36,6 @@ import info.free.scp.ui.common.toDocItem
 import info.free.scp.ui.nav.LocalNavigator
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.launch
 
 enum class RandomKind(val label: String, internal val types: List<Int>) {
     ALL("全部", listOf(ScpType.SAVE_SERIES, ScpType.SAVE_SERIES_CN, ScpType.SAVE_TALES, ScpType.SAVE_TALES_CN,
@@ -63,7 +62,7 @@ class RandomViewModel : ViewModel() {
     }
 
     fun shuffle() {
-        viewModelScope.launch { mutableItems.value = CatalogRepository.random(kind.value.types, 20).map { it.toDocItem() } }
+        launchGuarded { mutableItems.value = CatalogRepository.random(kind.value.types, 20).map { it.toDocItem() } }
     }
 }
 

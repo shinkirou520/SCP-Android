@@ -40,6 +40,8 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
+import info.free.scp.ui.common.guarded
+import info.free.scp.ui.common.launchGuarded
 import info.free.scp.data.ai.AiException
 import info.free.scp.data.ai.AiSettings
 import info.free.scp.data.ai.SmartResult
@@ -70,7 +72,6 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.transformLatest
-import kotlinx.coroutines.launch
 
 enum class SearchMode(val label: String, val hint: String) {
     TITLE("标题", "编号或标题，如 173、cn 1000"),
@@ -86,7 +87,9 @@ data class SearchState(
     /** 1 表示搜索完成。 */
     val progress: Float = 1f,
     /** 本地还没有下载正文，全文搜索用不了。 */
-    val missingDetail: Boolean = false
+    val missingDetail: Boolean = false,
+    /** 读数据库出错的原因。 */
+    val failure: String? = null
 )
 
 /** 智能搜索只在提交后才请求，输入过程中不变。[result] 为 null 且没有 [failure] 时还没有搜过。 */
@@ -112,9 +115,12 @@ class SearchViewModel(initial: String, private val smart: SmartSearch = SmartSea
             }
             // 边输入边搜；全文搜索要扫整个正文库，等久一点再开始
             delay(if (mode == SearchMode.BODY) 500 else 150)
-            emitAll(if (mode == SearchMode.BODY) searchFullText(keyword) else flow {
-                emit(SearchState(keyword, entries = CatalogRepository.search(keyword)))
-            })
+            var failed: String? = null
+            guarded({ failed = it.message ?: it.javaClass.simpleName }) {
+                if (mode == SearchMode.BODY) emitAll(searchFullText(keyword))
+                else emit(SearchState(keyword, entries = CatalogRepository.search(keyword)))
+            }
+            failed?.let { emit(SearchState(keyword, mode, failure = it)) }
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), SearchState())
 
@@ -137,7 +143,7 @@ class SearchViewModel(initial: String, private val smart: SmartSearch = SmartSea
         mutableQuery.value = text
         asking?.cancel()
         mutableSmart.value = SmartState(text, SmartResult(SmartStage.PLANNING))
-        asking = viewModelScope.launch {
+        asking = launchGuarded({ mutableSmart.value = SmartState(text, failure = "搜索时出错：${it.message ?: it.javaClass.simpleName}") }) {
             try {
                 val result = smart.search(config, text) { progress -> mutableSmart.value = SmartState(text, progress) }
                 mutableSmart.value = SmartState(text, result)
@@ -232,6 +238,7 @@ internal fun SearchContent(
                         "还没有离线正文", message = "搜索正文需要先把正文下载到本地", action = "去下载",
                         onAction = { navigator.push(Route.Data) }
                     )
+                    state.failure != null -> MessageState("搜索没有完成", message = "读取本地数据时出错：${state.failure}")
                     query.isBlank() -> MessageState(
                         "搜索全部文档", message = "输入编号会直接列出对应文档。切换到“正文”可以在已下载的全文里查找，记不清标题时用“智能”描述内容。",
                         icon = Icons.Outlined.Search

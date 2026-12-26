@@ -31,8 +31,8 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
+import info.free.scp.ui.common.launchGuarded
 import info.free.scp.data.feed.FeedKind
 import info.free.scp.data.feed.FeedRepository
 import info.free.scp.ui.common.Centered
@@ -47,7 +47,6 @@ import info.free.scp.ui.nav.LocalNavigator
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.launch
 
 data class FeedState(
     val kind: FeedKind,
@@ -86,7 +85,7 @@ class FeedViewModel(kind: FeedKind) : ViewModel() {
     private fun load(page: Int) {
         job?.cancel()
         mutableState.value = state.value.copy(loading = true, failed = false)
-        job = viewModelScope.launch {
+        job = launchGuarded({ mutableState.value = state.value.copy(loading = false, failed = true) }) {
             val current = state.value
             mutableState.value = FeedRepository.page(current.kind, page).fold(
                 onSuccess = { models ->

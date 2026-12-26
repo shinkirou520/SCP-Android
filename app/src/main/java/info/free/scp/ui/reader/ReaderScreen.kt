@@ -3,6 +3,12 @@ package info.free.scp.ui.reader
 import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.BackHandler
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.runtime.FloatState
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.Text
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.AlertDialog
 import androidx.activity.compose.LocalActivity
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
@@ -63,6 +69,7 @@ import info.free.scp.data.settings.AppSettings
 import info.free.scp.ui.LocalSnackbar
 import info.free.scp.ui.common.MessageState
 import info.free.scp.ui.common.SkeletonRows
+import info.free.scp.ui.common.guarded
 import info.free.scp.ui.nav.LocalNavigator
 import info.free.scp.ui.nav.LocalTwoPane
 import info.free.scp.ui.nav.Route
@@ -72,6 +79,8 @@ import info.free.scp.util.normalizeLink
 import info.free.scp.util.openInBrowser
 import info.free.scp.util.toast
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -111,6 +120,8 @@ fun ReaderScreen(link: String, title: String, quote: String = "") {
     var image by remember { mutableStateOf<String?>(null) }
     var toc by remember { mutableStateOf<List<TocItem>>(emptyList()) }
     var capturing by remember { mutableStateOf(false) }
+    val captured = remember { mutableFloatStateOf(0f) }
+    var capture by remember { mutableStateOf<Job?>(null) }
 
     BoxWithConstraints(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         val compact = maxWidth < 600.dp
@@ -137,11 +148,13 @@ fun ReaderScreen(link: String, title: String, quote: String = "") {
                     pageReady = false
                     val composed = currentLook
                     val shown = state
-                    val body = ArticleLoader.body(link, content.html, shown.traditional)
-                    val html = withContext(Dispatchers.Default) {
-                        ReaderHtml.compose(body, shown.frame, composed, shown.traditional, model.position, shown.author.takeIf { shown.original })
+                    guarded(model::showFailure) {
+                        val body = ArticleLoader.body(link, content.html, shown.traditional)
+                        val html = withContext(Dispatchers.Default) {
+                            ReaderHtml.compose(body, shown.frame, composed, shown.traditional, model.position, shown.author.takeIf { shown.original })
+                        }
+                        web.showArticle(html, link, darken = shown.original)
                     }
-                    web.showArticle(html, link, darken = shown.original)
                 }
                 ReaderContent.Web -> {
                     pageReady = false
@@ -166,6 +179,21 @@ fun ReaderScreen(link: String, title: String, quote: String = "") {
                 if (found == "true") onFound() else context.toast("页面上没有找到这句话，可能在作者嵌入的框架里")
             }
         }
+        val onReady = {
+            pageReady = true
+            model.onShown()
+            opened = true
+            barsPolicy.reset()
+            scroll.barsVisible = true
+            if (pendingQuote.isNotEmpty()) showQuote(pendingQuote) { }
+            pendingQuote = ""
+        }
+        // 正文已经交给页面，却迟迟没有报告排好（作者脚本拖住等）：先显示出来，不让人一直等着占位图
+        LaunchedEffect(state.content, state.traditional, state.original) {
+            if (state.content !is ReaderContent.Article) return@LaunchedEffect
+            delay(READY_TIMEOUT)
+            if (!pageReady) onReady()
+        }
         DisposableEffect(web) {
             web.onAsk = { selected ->
                 draft = "“${selected.take(300)}”是什么意思？"
@@ -187,16 +215,9 @@ fun ReaderScreen(link: String, title: String, quote: String = "") {
             web.onRendererGone = { activity?.recreate() }
             web.onMessage = { message ->
                 when (message.optString("t")) {
-                    "ready" -> {
-                        pageReady = true
-                        model.onShown()
-                        opened = true
-                        barsPolicy.reset()
-                        scroll.barsVisible = true
-                        if (pendingQuote.isNotEmpty()) showQuote(pendingQuote) { }
-                        pendingQuote = ""
-                    }
-                    "position" -> model.savePosition(
+                    "ready" -> onReady()
+                    // 截长图时在自动滚动，不是读到了那里
+                    "position" -> if (!capturing) model.savePosition(
                         message.optDouble("fraction", 0.0).toFloat(), message.optString("anchor").replace("|", ""))
                     "sizes" -> model.saveImageSizes(ImageSizes.parse(message.optJSONArray("list")))
                     "image" -> image = message.optString("src")
@@ -263,11 +284,16 @@ fun ReaderScreen(link: String, title: String, quote: String = "") {
             },
             onShareImage = {
                 val host = activity
-                if (host != null && !capturing) scope.launch {
+                if (host != null && !capturing) {
                     capturing = true
-                    val result = ReaderCapture.shareLongImage(host, web, state.title)
-                    capturing = false
-                    result?.let { context.toast(it) }
+                    captured.floatValue = 0f
+                    capture = scope.launch {
+                        try {
+                            ReaderCapture.shareLongImage(host, web, state.title) { captured.floatValue = it }?.let { context.toast(it) }
+                        } finally {
+                            capturing = false
+                        }
+                    }
                 }
             }
         )
@@ -387,6 +413,7 @@ fun ReaderScreen(link: String, title: String, quote: String = "") {
             ReaderSheet.NONE -> Unit
         }
         image?.let { ImageViewer(it) { image = null } }
+        if (capturing) CaptureProgress(captured) { capture?.cancel() }
 
         BackHandler(enabled = isWeb && webCanGoBack) { web.goBack() }
         BackHandler(enabled = finding) {
@@ -395,6 +422,20 @@ fun ReaderScreen(link: String, title: String, quote: String = "") {
         }
     }
 }
+
+/** 弹窗在自己的窗口里，不会被截进长图。 */
+@Composable
+private fun CaptureProgress(progress: FloatState, onCancel: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onCancel,
+        properties = DialogProperties(dismissOnClickOutside = false), // 误触外面不取消，按返回或“取消”才停
+        title = { Text("正在生成长图") },
+        text = { LinearProgressIndicator({ progress.floatValue }, Modifier.fillMaxWidth(), drawStopIndicator = {}) },
+        confirmButton = { TextButton(onClick = onCancel) { Text("取消") } }
+    )
+}
+
+private const val READY_TIMEOUT = 12_000L
 
 private fun openReaderLink(
     uri: Uri,

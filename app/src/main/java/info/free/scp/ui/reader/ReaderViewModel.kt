@@ -15,6 +15,7 @@ import info.free.scp.data.reading.ReadingPositions
 import info.free.scp.data.reading.UserLibrary
 import info.free.scp.data.settings.AppSettings
 import info.free.scp.service.HttpManager
+import info.free.scp.ui.common.launchGuarded
 import info.free.scp.util.normalizeLink
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
@@ -27,7 +28,6 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.launch
 
 sealed interface ReaderContent {
     data object Loading : ReaderContent
@@ -113,7 +113,7 @@ class ReaderViewModel(val link: String, initialTitle: String, private var opened
         loading?.cancel()
         val ready = if (forceOnline) null else ArticleLoader.peek(link)
         if (ready == null) mutableState.update { it.copy(content = ReaderContent.Loading) }
-        loading = viewModelScope.launch {
+        loading = launchGuarded(::showFailure) {
             val article = ready ?: ArticleLoader.load(link, forceOnline) { found ->
                 mutableState.update { it.copy(title = found?.title ?: it.title, entry = found) }
             }
@@ -127,6 +127,11 @@ class ReaderViewModel(val link: String, initialTitle: String, private var opened
                 )
             }
         }
+    }
+
+    /** 本地数据读不出来、正文处理出错等意外情况：显示原因和重试，不闪退。 */
+    fun showFailure(failure: Exception) = mutableState.update {
+        it.copy(content = ReaderContent.Unavailable("加载失败", "处理这篇文章时出错（${failure.message ?: failure.javaClass.simpleName}），可以重试，或用网页模式打开原页面", canTryWeb = true))
     }
 
     private fun prefersOriginal(author: AuthorStyle?): Boolean =
@@ -144,7 +149,7 @@ class ReaderViewModel(val link: String, initialTitle: String, private var opened
     fun onShown() {
         markOpened()
         if (following?.isActive == true) return
-        following = viewModelScope.launch {
+        following = launchGuarded({ }) { // 都是锦上添花的事，失败了不用打扰
             delay(800) // 让首屏和图片先走
             if ((state.value.author == null || AuthorStyles.isStale(link)) && HttpManager.isOnline()) {
                 AuthorStyles.fetch(link)?.let { author ->
@@ -170,7 +175,7 @@ class ReaderViewModel(val link: String, initialTitle: String, private var opened
     }
 
     fun saveImageSizes(sizes: Map<String, Pair<Int, Int>>) {
-        viewModelScope.launch { ImageSizes.save(link, sizes) }
+        launchGuarded({ }) { ImageSizes.save(link, sizes) }
     }
 
     private fun contentOf(result: DetailReadResult): ReaderContent = when (result) {
@@ -205,7 +210,7 @@ class ReaderViewModel(val link: String, initialTitle: String, private var opened
         if (mutableComments.value is CommentState.Loading) return
         mutableComments.value = CommentState.Loading
         commenting?.cancel()
-        commenting = viewModelScope.launch {
+        commenting = launchGuarded({ mutableComments.value = CommentState.Failed("评论没有处理成功") }) {
             mutableComments.value = when (val result = comments.load(link)) {
                 CommentResult.None -> CommentState.None
                 is CommentResult.NeedsLogin -> CommentState.NeedsLogin(result.threadUrl)
@@ -219,7 +224,7 @@ class ReaderViewModel(val link: String, initialTitle: String, private var opened
         val current = mutableComments.value as? CommentState.Loaded ?: return
         if (current.loadingMore || current.page >= current.pages) return
         mutableComments.value = current.copy(loadingMore = true, moreFailed = false)
-        commenting = viewModelScope.launch {
+        commenting = launchGuarded({ mutableComments.value = current.copy(moreFailed = true) }) {
             val more = comments.loadPage(current.url, current.page + 1)
             mutableComments.value = if (more is CommentResult.Loaded) {
                 current.copy(

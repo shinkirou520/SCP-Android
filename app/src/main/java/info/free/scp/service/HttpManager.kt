@@ -22,6 +22,8 @@ object HttpManager {
         OkHttpClient.Builder()
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(40, TimeUnit.SECONDS)
+            // 网页最多等这么久。对方一直慢慢地吐数据时，只有读取时限是等不到头的
+            .callTimeout(90, TimeUnit.SECONDS)
             .cache(Cache(File(ScpApplication.context.cacheDir, "http"), 64L * 1024 * 1024))
             .build()
     }

@@ -221,7 +221,7 @@ class AiClient(private val http: OkHttpClient = shared, private val pause: suspe
          */
         private val shared by lazy {
             HttpManager.client.newBuilder()
-                .readTimeout(10, TimeUnit.MINUTES).pingInterval(30, TimeUnit.SECONDS)
+                .readTimeout(10, TimeUnit.MINUTES).callTimeout(0, TimeUnit.SECONDS).pingInterval(30, TimeUnit.SECONDS)
                 .followRedirects(false).followSslRedirects(false).cache(null).build()
         }
     }
