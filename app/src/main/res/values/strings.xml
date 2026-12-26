@@ -69,7 +69,8 @@
     <string name="local_parts_summary">下载后可离线阅读和全文搜索；最近更新、最高评分页面仍需联网。</string>
     <string name="local_group_backup">备份个性化数据</string>
     <string name="local_backup_create">创建备份数据</string>
-    <string name="local_backup_create_summary">收藏夹、历史记录、职位和等级积分等；建议每次升级 App 前备份</string>
+    <string name="local_backup_create_summary">收藏夹、历史记录、草稿、职位和积分等。每次新建一个文件夹，不会覆盖以前的备份</string>
     <string name="local_backup_restore">读取备份数据</string>
-    <string name="local_backup_restore_summary">校验通过后下次冷启动时恢复</string>
+    <string name="local_backup_undo">撤销上次恢复</string>
+    <string name="local_backup_restore_summary">选备份文件夹，或放着多份备份的那个文件夹；旧版的备份也能用</string>
 </resources>

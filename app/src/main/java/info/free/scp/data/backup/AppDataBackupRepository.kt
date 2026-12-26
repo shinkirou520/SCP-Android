@@ -5,10 +5,10 @@ import android.net.Uri
 import android.util.Xml
 import androidx.documentfile.provider.DocumentFile
 import androidx.room.RoomDatabase
+import info.free.scp.BuildConfig
 import info.free.scp.ScpApplication
 import info.free.scp.data.update.checkpointBeforeSwap
 import info.free.scp.data.update.copyBounded
-import info.free.scp.data.update.deleteFile
 import info.free.scp.data.update.deleteSidecars
 import info.free.scp.data.update.hasTable
 import info.free.scp.data.update.moveFile
@@ -21,14 +21,20 @@ import info.free.scp.db.APP_INFO_VERSION
 import info.free.scp.db.AppInfoDatabase
 import info.free.scp.db.ScpTable.LIKE_AND_READ_TABLE_NAME
 import info.free.scp.db.ScpTable.VIEW_LIST_TABLE_NAME
-import info.free.scp.util.copyFileToUri
 import org.xmlpull.v1.XmlPullParser
 import java.io.File
 import java.io.RandomAccessFile
 
 interface AppDataBackupRepository {
-    fun backupAppData(uriTree: Uri): Result<Unit>
-    fun restoreAppData(uriTree: Uri): Result<Unit>
+    /** 成功时返回新建的备份文件夹名。 */
+    fun backupAppData(uriTree: Uri): Result<String>
+    fun findBackups(uriTree: Uri): Result<List<BackupInfo>>
+    fun restoreAppData(backup: BackupInfo): Result<Unit>
+
+    /** 上次恢复时留下的原数据的时间；没有时为 null。 */
+    fun previousDataAt(): Long?
+    /** 换回上次恢复之前的数据。 */
+    fun restorePrevious(): Result<Unit>
 }
 
 private val backupLock = Any()
@@ -41,11 +47,11 @@ class AndroidAppDataBackupRepository(
     private val backupFilePlan = BackupFilePlan(databaseDirectory.path, preferencesDirectory.path)
     private val pending = File(context.filesDir, "user-data.pending")
     private val working = File(context.filesDir, "user-data.working")
+    private val previous = File(context.filesDir, "user-data.previous")
     private val targets = backupFilePlan.files.map { File(it.localPath) }
 
-    override fun backupAppData(uriTree: Uri): Result<Unit> = synchronized(backupLock) {
+    override fun backupAppData(uriTree: Uri): Result<String> = synchronized(backupLock) {
         runCatching {
-            val root = requireNotNull(DocumentFile.fromTreeUri(context, uriTree)) { "无法打开备份目录" }
             withWorkingDirectory {
                 snapshotUserDatabase(context, File(working, targets.first().name))
                 targets.drop(1).forEach { pref ->
@@ -56,32 +62,37 @@ class AndroidAppDataBackupRepository(
                     else snapshot.writeText("<map />") // Android leaves unused preferences unwritten.
                     validatePreference(snapshot)
                 }
-                backupFilePlan.files.forEach { spec ->
-                    val destination = root.findFile(spec.fileName) ?: root.createFile(spec.mimeType, spec.fileName)
-                    requireNotNull(destination) { "无法创建 ${spec.fileName}，备份不完整" }
-                    require(destination.isFile && destination.name == spec.fileName) {
-                        "无法写入 ${spec.fileName}，备份不完整"
-                    }
-                    try {
-                        copyFileToUri(context, File(working, spec.fileName), destination.uri)
-                    } catch (failure: Exception) {
-                        throw IllegalStateException("${spec.fileName} 写入失败，备份不完整", failure)
-                    }
-                }
+                BackupArchive.write(root(uriTree), backupFilePlan.files, working, System.currentTimeMillis(), BuildConfig.VERSION_CODE)
             }
         }
     }
 
-    override fun restoreAppData(uriTree: Uri): Result<Unit> = synchronized(backupLock) {
+    private fun root(uriTree: Uri): BackupFolder =
+        DocumentFolder(context, requireNotNull(DocumentFile.fromTreeUri(context, uriTree)) { "无法打开备份目录" })
+
+    override fun findBackups(uriTree: Uri): Result<List<BackupInfo>> = runCatching {
+        BackupArchive.find(root(uriTree), backupFilePlan.files).also { check(it.isNotEmpty()) { "这个文件夹里没有完整的备份" } }
+    }
+
+    override fun restoreAppData(backup: BackupInfo): Result<Unit> = stage { BackupArchive.extract(backup, backupFilePlan.files, working) }
+
+    override fun previousDataAt(): Long? = File(previous, targets.first().name).takeIf { it.isFile }?.let { previous.lastModified() }
+
+    override fun restorePrevious(): Result<Unit> = stage {
+        check(previousDataAt() != null) { "没有可以换回的数据" }
+        targets.forEach { target ->
+            val saved = File(previous, target.name)
+            // 当时还没有写过的偏好文件没有副本
+            if (saved.isFile) saved.copyTo(File(working, target.name)) else File(working, target.name).writeText("<map />")
+        }
+    }
+
+    /** [fill] 把三个文件放进暂存目录；全部校验通过才发布，等下次冷启动替换。 */
+    private fun stage(fill: () -> Unit): Result<Unit> = synchronized(backupLock) {
         runCatching {
             check(!pending.exists()) { "已有待恢复的备份，请先重启应用" }
-            val root = requireNotNull(DocumentFile.fromTreeUri(context, uriTree)) { "无法打开备份目录" }
             withWorkingDirectory {
-                targets.forEach { target ->
-                    val source = requireNotNull(root.findFile(target.name)) { "备份缺少 ${target.name}" }
-                    requireNotNull(context.contentResolver.openInputStream(source.uri)) { "无法读取 ${target.name}" }
-                        .use { copyBounded(it, File(working, target.name), Long.MAX_VALUE) }
-                }
+                fill()
                 val database = File(working, targets.first().name)
                 requireNonEmpty(database)
                 openSqlite(database).use { db ->
@@ -100,7 +111,7 @@ class AndroidAppDataBackupRepository(
     internal fun restoreAtColdStart(report: (String) -> Unit) {
         working.deleteRecursively()
         val database = targets.first()
-        RestoreSwap(pending, targets).install(
+        RestoreSwap(pending, targets, previous).install(
             prepare = {
                 check(databaseDirectory.isDirectory || databaseDirectory.mkdirs()) { "无法创建数据库目录" }
                 check(preferencesDirectory.isDirectory || preferencesDirectory.mkdirs()) { "无法创建偏好目录" }
@@ -120,9 +131,9 @@ class AndroidAppDataBackupRepository(
         )
     }
 
-    private fun withWorkingDirectory(action: () -> Unit) {
+    private fun <T> withWorkingDirectory(action: () -> T): T {
         check(working.deleteRecursively() && working.mkdir()) { "无法创建备份暂存目录" }
-        try {
+        return try {
             action()
         } finally {
             working.deleteRecursively()

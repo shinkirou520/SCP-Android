@@ -4,8 +4,11 @@ import info.free.scp.data.update.deleteFile
 import info.free.scp.data.update.moveFile
 import java.io.File
 
-/** The pending directory is published atomically after all files have been validated. */
-internal class RestoreSwap(private val pending: File, private val targets: List<File>) {
+/**
+ * The pending directory is published atomically after all files have been validated.
+ * After a successful swap the originals are kept in [previous], so the user can undo it.
+ */
+internal class RestoreSwap(private val pending: File, private val targets: List<File>, private val previous: File? = null) {
     private val journal = File(pending, "originals")
     private val finished = File(pending.path + ".finished")
     private fun staged(target: File) = File(pending, target.name)
@@ -103,7 +106,22 @@ internal class RestoreSwap(private val pending: File, private val targets: List<
     }
 
     private fun cleanFinished() {
+        if (!finished.exists()) return
+        runCatching(::keepOriginals) // 留不下副本不影响已经完成的恢复
         // A failure here is safe to retry; this directory is never treated as pending.
-        if (finished.exists()) finished.deleteRecursively()
+        finished.deleteRecursively()
+    }
+
+    /** 只有成功的恢复还留着原数据库的副本；回滚过的已经放回原处。上一次留下的副本到这时才换掉。 */
+    private fun keepOriginals() {
+        val keep = previous ?: return
+        val saved = targets.map { File(finished, it.name + ".bak") }
+        val fresh = File(keep.path + ".new")
+        if (!saved.first().isFile && !File(fresh, targets.first().name).isFile) return
+        check(fresh.isDirectory || fresh.mkdir())
+        // 数据库最后移，它在就说明其余的都到齐了
+        targets.zip(saved).asReversed().forEach { (target, copy) -> if (copy.isFile) moveFile(copy, File(fresh, target.name)) }
+        check(keep.deleteRecursively())
+        moveFile(fresh, keep)
     }
 }

@@ -50,6 +50,9 @@ internal fun DownloadScreen(
     onCancelDownload: () -> Unit,
     onBackup: () -> Unit,
     onRestore: () -> Unit,
+    /** 上次恢复之前的数据还在时，可以换回去。 */
+    previousData: String? = null,
+    onUndoRestore: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val listState = rememberLazyListState()
@@ -133,6 +136,10 @@ internal fun DownloadScreen(
                     summary = stringResource(R.string.local_backup_restore_summary),
                     onClick = onRestore
                 )
+                if (previousData != null) {
+                    RowDivider()
+                    LinkRow(title = stringResource(R.string.local_backup_undo), summary = previousData, onClick = onUndoRestore)
+                }
             }
         }
         item {

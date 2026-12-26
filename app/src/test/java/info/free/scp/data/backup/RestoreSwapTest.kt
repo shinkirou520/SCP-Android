@@ -76,4 +76,29 @@ class RestoreSwapTest {
         assertFalse(File(pending.path + ".finished").exists())
         assertTrue(messages.single().contains("恢复完成"))
     }
+
+    @Test fun aSuccessfulRestoreKeepsTheOriginalsSoItCanBeUndone() {
+        val previous = File(temp.root, "previous")
+        val live = temp.newFolder("live")
+        val database = File(live, "user.db").apply { writeText("first") }
+        val prefs = File(live, "level.xml") // 还没写过偏好
+        fun restore(mark: String, probe: () -> Unit = {}) {
+            val pending = temp.newFolder("pending")
+            listOf(database, prefs).forEach { File(pending, it.name).writeText("$mark ${it.name}") }
+            RestoreSwap(pending, listOf(database, prefs), previous).install({}, {}, probe, {})
+            assertEquals(listOf("live", "previous"), temp.root.list()!!.sorted())
+        }
+
+        restore("second")
+        assertEquals("first", File(previous, "user.db").readText())
+        assertFalse(File(previous, "level.xml").exists())
+
+        restore("third")
+        assertEquals("second user.db", File(previous, "user.db").readText())
+        assertEquals("second level.xml", File(previous, "level.xml").readText())
+
+        restore("broken") { error("cannot open") }
+        assertEquals("third user.db", database.readText())
+        assertEquals("失败的恢复不动已有的副本", "second user.db", File(previous, "user.db").readText())
+    }
 }
