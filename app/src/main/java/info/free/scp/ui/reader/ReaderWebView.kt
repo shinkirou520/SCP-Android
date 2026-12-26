@@ -27,6 +27,7 @@ import info.free.scp.R
 import info.free.scp.SCPConstants.SCP_SITE_URL
 import info.free.scp.ScpApplication
 import info.free.scp.data.settings.AppSettings
+import java.io.ByteArrayInputStream
 import java.io.IOException
 import org.json.JSONException
 import org.json.JSONObject
@@ -178,7 +179,8 @@ class ReaderWebView(context: Context) : WebView(context) {
                 else -> return null
             }
             return try {
-                WebResourceResponse(type, "utf-8", context.assets.open("reader/$name"))
+                val content = if (name == "reader.js") ByteArrayInputStream(ReaderScript.bytes(context.assets)) else context.assets.open("reader/$name")
+                WebResourceResponse(type, "utf-8", content)
             } catch (_: IOException) {
                 null
             }

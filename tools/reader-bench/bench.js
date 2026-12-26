@@ -9,6 +9,12 @@ const args = Object.fromEntries(process.argv.slice(2).filter(a => a.startsWith('
 const names = process.argv.slice(2).filter(a => !a.startsWith('--'));
 const html = args.html;
 const assets = args.assets || path.join(__dirname, '../../app/src/main/assets/reader');
+// 和应用里的 ReaderScript 一样，把 js/ 下的几个文件接成一个；旧版本只有一个 reader.js
+const script = () => {
+  const folder = path.join(assets, 'js');
+  if (!fs.existsSync(folder)) return fs.readFileSync(path.join(assets, 'reader.js'));
+  return "(function () {\n'use strict';\n" + fs.readdirSync(folder).sort().map(name => fs.readFileSync(path.join(folder, name), 'utf8')).join('') + '})();\n';
+};
 const net = args.net || path.join(html, '../net');
 const runs = +(args.runs || 3);
 fs.mkdirSync(net, { recursive: true });
@@ -27,7 +33,7 @@ async function route(context, name, page, warm) {
     if (url === SITE + name) return r.fulfill({ contentType: 'text/html; charset=utf-8', body: page });
     if (url.includes('/__reader/')) {
       const file = path.join(assets, url.split('/').pop());
-      return r.fulfill({ body: fs.readFileSync(file), contentType: file.endsWith('js') ? 'text/javascript' : 'text/css' });
+      return r.fulfill(file.endsWith('js') ? { body: script(), contentType: 'text/javascript' } : { body: fs.readFileSync(file), contentType: 'text/css' });
     }
     if (!/^https?:/.test(url)) return r.continue();
     const file = path.join(net, crypto.createHash('sha1').update(url).digest('hex'));

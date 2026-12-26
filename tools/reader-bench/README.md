@@ -21,7 +21,7 @@ node bench.js --html=样本目录/html --shots=截图目录 --mode=day --device=
 node check.js --html=样本目录/html --mode=night --device=phone scp-7000 scp-5000
 ```
 
-- `--assets=目录` 换用另一份 `reader.css`、`reader.js`，用来量旧版本。
+- `--assets=目录` 换用另一份样式和脚本，用来量旧版本。脚本按 `js/` 目录拼接，没有这个目录时用 `reader.js`。
 - `--net=目录` 存放图片等外部资源。第一次从网络取，之后都从磁盘回放，前后两次的条件才相同。
 - `文章名@位置`：滚动到像素或选择器处再截图。
 - `--load`：只测打开，不滚动；快很多，适合加大 `--runs`。首屏数据波动大，至少测 7 次。

@@ -9,6 +9,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 
 @RunWith(RobolectricTestRunner::class)
 class ReaderPageTest {
@@ -24,6 +25,19 @@ class ReaderPageTest {
         assertEquals("<p></p><p></p><p></p><p>前</p><iframe loading=\"lazy\"" + own.removePrefix("<iframe") + "后", ReaderHtml.frames("$site<p>前</p>${own}后"))
         val chosen = "<iframe loading=\"eager\" src=\"/a/html/b\"></iframe>"
         assertEquals("作者写明的加载方式不改", chosen, ReaderHtml.frames(chosen))
+    }
+
+    /** 脚本分成几个文件，页面拿到的仍是一个：按文件名的顺序接起来，外面包一层函数，不往页面里漏名字。 */
+    @Test
+    fun scriptFilesAreJoinedInOrder() {
+        val assets = RuntimeEnvironment.getApplication().assets
+        val script = ReaderScript.bytes(assets).decodeToString()
+        assertTrue(script.startsWith("(function () {\n'use strict';\n") && script.endsWith("})();\n"))
+        val parts = assets.list("reader/js").orEmpty().sorted().map { name -> assets.open("reader/js/$name").bufferedReader().use { it.readText() } }
+        assertTrue(parts.size > 5)
+        val places = parts.map(script::indexOf)
+        assertTrue("$places", places.first() > 0 && places == places.sorted())
+        assertTrue("window.Reader = {" in script)
     }
 
     @Test
