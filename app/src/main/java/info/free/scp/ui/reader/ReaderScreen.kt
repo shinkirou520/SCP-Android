@@ -87,7 +87,8 @@ data class TocItem(val index: Int, val level: Int, val text: String, val current
 
 @Composable
 fun ReaderScreen(link: String, title: String, quote: String = "") {
-    val model = viewModel { ReaderViewModel(link, title) }
+    var opened by rememberSaveable { mutableStateOf(false) }
+    val model = viewModel { ReaderViewModel(link, title, opened) }
     val state by model.state.collectAsStateWithLifecycle()
     val marks by model.marks.collectAsStateWithLifecycle()
     val settings by AppSettings.state.collectAsStateWithLifecycle()
@@ -175,8 +176,12 @@ fun ReaderScreen(link: String, title: String, quote: String = "") {
                 scroll.update(y, range)
             }
             web.onLink = { currentOpenUrl(it) }
-            web.onWebPage = { _, loading ->
+            web.onWebPage = { url, loading, failed ->
                 pageReady = !loading
+                if (!loading && !failed && normalizeLink(url) == normalizeLink(link)) {
+                    model.markOpened()
+                    opened = true
+                }
                 webCanGoBack = web.canGoBack()
             }
             web.onRendererGone = { activity?.recreate() }
@@ -185,6 +190,7 @@ fun ReaderScreen(link: String, title: String, quote: String = "") {
                     "ready" -> {
                         pageReady = true
                         model.onShown()
+                        opened = true
                         barsPolicy.reset()
                         scroll.barsVisible = true
                         if (pendingQuote.isNotEmpty()) showQuote(pendingQuote) { }

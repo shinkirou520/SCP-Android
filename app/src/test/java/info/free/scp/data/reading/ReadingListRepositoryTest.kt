@@ -6,6 +6,7 @@ import info.free.scp.bean.ScpLikeModel
 import info.free.scp.bean.ScpLikeBox
 import info.free.scp.bean.ScpRecordModel
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -182,6 +183,22 @@ class ReadingListRepositoryTest {
             ScpLikeModel("/scp-012", "SCP-012", like = false, hasRead = true, boxId = 4),
             source.likeInfo["/scp-012"]
         )
+    }
+
+    @Test
+    fun reportsOnlyRealChangesSoPointsAreNotCountedTwice() {
+        val repository = ReadingListRepository(FakeReadingListDataSource())
+        val link = "/scp-013"
+
+        assertEquals(listOf(true, false), List(2) { repository.setRead(link, "SCP-013", true) })
+        assertEquals(listOf(true, false), List(2) { repository.setRead(link, "SCP-013", false) })
+        assertFalse("本来就没读过", repository.setRead("/scp-014", "SCP-014", false))
+        assertTrue(repository.setLiked(link, "SCP-013", 1))
+        assertFalse("换收藏夹不算新收藏", repository.setLiked(link, "SCP-013", 2))
+        assertEquals(listOf(true, false), List(2) { repository.setUnliked(link, "SCP-013") })
+        assertEquals(listOf(true, false), List(2) { repository.addToLater(link, "SCP-013") })
+        repository.recordOpened(link, "SCP-013")
+        assertTrue("看过之后再加入待读", repository.addToLater(link, "SCP-013"))
     }
 
     @Test

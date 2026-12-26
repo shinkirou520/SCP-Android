@@ -51,18 +51,29 @@ class ReadingListRepository(
     private fun likeInfo(link: String, title: String) = dataSource.getLikeInfo(link)
         ?: ScpLikeModel(normalizeLink(link), title, like = false, hasRead = false, boxId = 0)
 
-    fun setRead(link: String, title: String, read: Boolean) =
-        dataSource.saveLikeInfo(likeInfo(link, title).copy(hasRead = read))
+    /** 只写有变化的，返回写之前的状态。 */
+    private fun change(link: String, title: String, change: (ScpLikeModel) -> ScpLikeModel): ScpLikeModel {
+        val before = likeInfo(link, title)
+        val after = change(before)
+        if (after != before) dataSource.saveLikeInfo(after)
+        return before
+    }
 
-    fun setLiked(link: String, title: String, boxId: Int) =
-        dataSource.saveLikeInfo(likeInfo(link, title).copy(like = true, boxId = boxId))
+    // 下面几个返回状态是不是真的变了，积分只在变了的时候加减
+
+    fun setRead(link: String, title: String, read: Boolean): Boolean = change(link, title) { it.copy(hasRead = read) }.hasRead != read
+
+    /** 换收藏夹不算新收藏。 */
+    fun setLiked(link: String, title: String, boxId: Int): Boolean = !change(link, title) { it.copy(like = true, boxId = boxId) }.like
 
     /** 取消收藏只清收藏标记，已读状态保留。 */
-    fun setUnliked(link: String, title: String) =
-        dataSource.saveLikeInfo(likeInfo(link, title).copy(like = false))
+    fun setUnliked(link: String, title: String): Boolean = change(link, title) { it.copy(like = false) }.like
 
-    fun addToLater(link: String, title: String) =
+    fun addToLater(link: String, title: String): Boolean {
+        val known = dataSource.getRecord(link)?.viewListType == LATER_TYPE
         dataSource.saveRecord(ScpRecordModel(link, title, LATER_TYPE, now()))
+        return !known
+    }
 
     fun removeFromLater(link: String) = dataSource.deleteRecord(link, LATER_TYPE)
 

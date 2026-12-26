@@ -1,5 +1,6 @@
 package info.free.scp.data.reading
 
+import android.util.Log
 import info.free.scp.SCPConstants.HISTORY_TYPE
 import info.free.scp.SCPConstants.LATER_TYPE
 import info.free.scp.Startup
@@ -52,28 +53,32 @@ object UserLibrary {
     private fun write(action: ReadingListRepository.() -> Unit) {
         Startup.scope.launch(writer) {
             Startup.await()
-            rules.action()
+            try {
+                rules.action()
+            } catch (failure: Exception) {
+                Log.w("ScpLibrary", "Write failed", failure)
+                Startup.report("刚才的改动没有保存下来：${failure.message ?: "写入失败"}")
+            }
         }
     }
 
-    // 积分规则沿用原版：读完 +5，收藏 +2，打开、加入待读 +1
+    // 积分规则沿用原版：读完 +5，收藏 +2，打开、加入待读 +1。状态没有变化时不计分
     fun setRead(link: String, title: String, read: Boolean) = write {
-        setRead(link, title, read)
-        PreferenceUtil.addPoints(if (read) 5 else -5)
+        if (setRead(link, title, read)) PreferenceUtil.addPoints(if (read) 5 else -5)
     }
     fun like(link: String, title: String, boxId: Int = ReadingListRepository.DEFAULT_BOX_ID) = write {
         ensureDefaultBox()
-        setLiked(link, title, boxId)
-        PreferenceUtil.addPoints(2)
+        if (setLiked(link, title, boxId)) PreferenceUtil.addPoints(2)
     }
     fun unlike(link: String, title: String) = write { setUnliked(link, title) }
     fun setLater(link: String, title: String, later: Boolean) = write {
-        if (later) addToLater(link, title) else removeFromLater(link)
-        if (later) PreferenceUtil.addPoints(1)
+        if (!later) removeFromLater(link)
+        else if (addToLater(link, title)) PreferenceUtil.addPoints(1)
     }
     fun addAllToLater(documents: List<Pair<String, String>>) = write {
         documents.forEach { (link, title) -> addToLater(link, title) }
     }
+    /** 正文真正显示出来时调用，每次打开只调用一次。 */
     fun recordOpened(link: String, title: String) = write {
         recordOpened(link, title)
         PreferenceUtil.addPoints(1)

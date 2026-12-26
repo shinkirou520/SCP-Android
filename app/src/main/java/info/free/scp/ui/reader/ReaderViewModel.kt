@@ -77,7 +77,8 @@ sealed interface CommentState {
     ) : CommentState
 }
 
-class ReaderViewModel(val link: String, initialTitle: String) : ViewModel() {
+/** [opened]：这次打开已经记过阅读历史，比如系统回收进程后又恢复到这一页。 */
+class ReaderViewModel(val link: String, initialTitle: String, private var opened: Boolean = false) : ViewModel() {
     private val mutableState = MutableStateFlow(
         ReaderUiState(title = initialTitle.ifBlank { link.trimStart('/') }, traditional = AppSettings.state.value.reader.traditional)
     )
@@ -117,7 +118,6 @@ class ReaderViewModel(val link: String, initialTitle: String) : ViewModel() {
                 mutableState.update { it.copy(title = found?.title ?: it.title, entry = found) }
             }
             val title = article.entry?.title ?: (article.result as? DetailReadResult.Hit)?.title ?: state.value.title
-            UserLibrary.recordOpened(link, title)
             // 联网取正文时作者样式已经一起更新
             val author = AuthorStyles.cached(link) ?: state.value.author
             mutableState.update {
@@ -132,8 +132,17 @@ class ReaderViewModel(val link: String, initialTitle: String) : ViewModel() {
     private fun prefersOriginal(author: AuthorStyle?): Boolean =
         author != null && (AuthorStyles.choice(link) ?: (author.themed && AppSettings.state.value.reader.authorTheme))
 
+    /** 正文或原网页第一次显示出来才算读过：写入历史、移出待读、加积分。刷新、换样式、重试都不再算。 */
+    fun markOpened() {
+        val shown = state.value
+        if (opened || (shown.content !is ReaderContent.Article && shown.content != ReaderContent.Web)) return
+        opened = true
+        UserLibrary.recordOpened(link, shown.title)
+    }
+
     /** 页面显示出来之后再做的事：补上作者样式，预取下一篇。换篇或离开时取消。 */
     fun onShown() {
+        markOpened()
         if (following?.isActive == true) return
         following = viewModelScope.launch {
             delay(800) // 让首屏和图片先走

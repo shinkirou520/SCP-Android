@@ -22,13 +22,21 @@ import com.github.takahirom.roborazzi.ExperimentalRoborazziApi
 import com.github.takahirom.roborazzi.captureScreenRoboImage
 import com.sun.net.httpserver.HttpServer
 import info.free.scp.MainActivity
+import info.free.scp.SCPConstants.HISTORY_TYPE
+import info.free.scp.SCPConstants.LATER_TYPE
 import info.free.scp.Startup
+import info.free.scp.bean.ScpRecordModel
 import info.free.scp.data.ai.AiAccess
 import info.free.scp.data.ai.AiProvider
 import info.free.scp.data.ai.AiSettings
 import info.free.scp.data.ai.KeyBox
+import info.free.scp.db.AppInfoDatabase
 import info.free.scp.db.DetailDatabase
+import info.free.scp.db.ReadRecordDao
 import info.free.scp.ui.reader.ReaderWebView
+import info.free.scp.util.PreferenceUtil
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -91,6 +99,7 @@ class ScreensTest {
             override fun open(sealed: String) = sealed.removePrefix("sealed:")
         }
         launch("phone", "w411dp-h891dp-notnight-xhdpi") { phone("SCP-CN-002") }
+        records { save(ScpRecordModel("/scp-cn-003", "SCP-CN-003", LATER_TYPE)) }
         launch("night", "w411dp-h891dp-night-xhdpi") { phone("SCP-CN-003") }
         launch("tablet", "w1280dp-h800dp-notnight-xhdpi", ::tablet)
         launch("tablet-night", "w800dp-h1280dp-night-xhdpi", ::tablet)
@@ -191,6 +200,18 @@ class ScreensTest {
         if (System.getProperty("roborazzi.test.record") == "true") File("build/screenshots/$prefix-reader.html").writeText(loaded.data)
     }
 
+    private fun <T> records(work: ReadRecordDao.() -> T): T = runBlocking(Dispatchers.IO) { AppInfoDatabase.getInstance().readRecordDao().work() }
+    private fun shelfOf(link: String) = records { getInfoByLink(link)?.viewListType }
+
+    /** 正文显示出来才写历史；之后刷新、换繁简、换样式都会再次收到 ready，不能重复加分。 */
+    private fun checkOpenedOnce() {
+        rule.waitUntil(10_000) { shelfOf("/scp-cn-002") == HISTORY_TYPE }
+        rule.waitUntil(10_000) { PreferenceUtil.getPoint() == 4 } // 启动 +1，收藏 +2，打开 +1
+        repeat(3) { readerPage() }
+        Thread.sleep(300)
+        assertEquals(4, PreferenceUtil.getPoint())
+    }
+
     private lateinit var activity: MainActivity
 
     private fun launch(name: String, qualifiers: String, steps: () -> Unit) {
@@ -217,6 +238,7 @@ class ScreensTest {
         shot("reader")
         if (document == "SCP-CN-002") {
             checkArticle()
+            checkOpenedOnce()
             tap(hasText("解读"))
             find(hasText("还没有设置 AI"))
             shot("analysis-setup")
@@ -256,6 +278,8 @@ class ScreensTest {
             shot("reader-style")
             return
         }
+        assertEquals("没打开成功的文章留在待读里", LATER_TYPE, shelfOf("/scp-cn-003"))
+        assertEquals("也不加积分，只有启动 +1、收藏 +2", 7, PreferenceUtil.getPoint())
         tap(hasText("评论"))
         find(hasText("评论加载失败"))
         shot("comments")

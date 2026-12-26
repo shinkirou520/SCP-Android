@@ -36,6 +36,7 @@ object PreferenceUtil {
     /**
      * 积分系统
      */
+    @Synchronized
     fun addPoints(point: Int) {
         setIntValue("level", "point", (getPoint() + point).coerceAtLeast(0))
     }

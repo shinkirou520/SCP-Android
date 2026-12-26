@@ -13,6 +13,7 @@ import android.view.ActionMode
 import android.view.Menu
 import android.view.MenuItem
 import android.view.View
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
@@ -36,7 +37,8 @@ class ReaderWebView(context: Context) : WebView(context) {
     var onScroll: ((Int, Int) -> Unit)? = null
     var onMessage: ((JSONObject) -> Unit)? = null
     var onLink: ((Uri) -> Unit)? = null
-    var onWebPage: ((url: String, loading: Boolean) -> Unit)? = null
+    /** 网页模式的加载进度；[failed] 表示这一页没有打开成功（断网、404 等）。 */
+    var onWebPage: ((url: String, loading: Boolean, failed: Boolean) -> Unit)? = null
     var onRendererGone: (() -> Unit)? = null
 
     /** 选中正文后菜单里的“问 AI”，参数是选中的文字。 */
@@ -141,6 +143,8 @@ class ReaderWebView(context: Context) : WebView(context) {
     }
 
     private inner class Client : WebViewClient() {
+        private var pageFailed = false
+
         override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
             val path = request.url.path ?: return null
             if (request.url.host == SITE_HOST && path.startsWith(ReaderHtml.ASSET_PATH)) return asset(path.removePrefix(ReaderHtml.ASSET_PATH))
@@ -169,11 +173,20 @@ class ReaderWebView(context: Context) : WebView(context) {
         }
 
         override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
-            if (webMode) onWebPage?.invoke(url, true)
+            pageFailed = false
+            if (webMode) onWebPage?.invoke(url, true, false)
         }
 
         override fun onPageFinished(view: WebView, url: String) {
-            if (webMode) onWebPage?.invoke(url, false)
+            if (webMode) onWebPage?.invoke(url, false, pageFailed)
+        }
+
+        override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
+            if (request.isForMainFrame) pageFailed = true
+        }
+
+        override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, errorResponse: WebResourceResponse) {
+            if (request.isForMainFrame) pageFailed = true
         }
 
         override fun onRenderProcessGone(view: WebView, detail: android.webkit.RenderProcessGoneDetail): Boolean {

@@ -36,7 +36,7 @@ fun WebLoginScreen() {
     var loggedIn by remember { mutableStateOf(false) }
     val web = remember { WebViewPool.obtain(context) }
     DisposableEffect(web) {
-        web.onWebPage = { url, busy ->
+        web.onWebPage = { url, busy, _ ->
             loading = busy
             // 登录过程会经过 www.wikidot.com，只认中文站自己的 Cookie
             if (!busy && url.startsWith("$SCP_SITE_URL/")) {
