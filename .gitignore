@@ -1,20 +1,17 @@
-*.iml
-.gradle
-/.kotlin/
+# 构建产物
+.gradle/
+.kotlin/
+build/
+.externalNativeBuild/
+
+# 本机设置
 /local.properties
-/.idea/workspace.xml
-/.idea/libraries
+.idea/
+*.iml
 .DS_Store
-/build
-/captures
-.externalNativeBuild
-app/Default
-app/firim
-app/GooglePlay
-app/KuAn
-app/HuaWei
-app/MI
-/.idea/
+/captures/
+
+# 签名密钥，绝不提交
 /keystore.properties
 *.jks
 *.keystore

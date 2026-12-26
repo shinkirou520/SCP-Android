@@ -1,9 +1,9 @@
 plugins {
-    id 'com.android.application'
+    alias(libs.plugins.android.application)
+    alias(libs.plugins.kotlin.serialization)
+    alias(libs.plugins.kotlin.compose)
+    alias(libs.plugins.ksp)
 }
-apply plugin: 'kotlinx-serialization'
-apply plugin: 'com.google.devtools.ksp'
-apply plugin: 'org.jetbrains.kotlin.plugin.compose'
 
 abstract class CopyDiscoverAsset extends DefaultTask {
     @InputFile
@@ -32,8 +32,12 @@ androidComponents {
 }
 
 // 自用签名：根目录放 keystore.properties（storeFile/storePassword/keyAlias/keyPassword）即用自己的密钥，
-// 没有时 release 用本机 debug 密钥，仍可直接安装。
+// 没有时 release 用本机 debug 密钥，仍可直接安装，版本号带 -local 以便分辨。
+// 要发给别人的包加 -Pdistribution：没有自己的密钥就停下，不会误把 debug 签名的包发出去。
 def keystoreFile = rootProject.file('keystore.properties')
+if (providers.gradleProperty('distribution').isPresent() && !keystoreFile.isFile()) {
+    throw new GradleException('正式分发要用自己的密钥签名，请先按 docs/build-and-release.md 写好 keystore.properties')
+}
 def keystore = new Properties()
 if (keystoreFile.isFile()) keystoreFile.withInputStream { keystore.load(it) }
 
@@ -71,6 +75,7 @@ android {
             shrinkResources = true
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
             signingConfig = signingConfigs.findByName('personal') ?: signingConfigs.debug
+            if (!keystoreFile.isFile()) versionNameSuffix = '-local'
         }
     }
     compileOptions {
@@ -102,45 +107,45 @@ android {
 dependencies {
     implementation fileTree(include: ['*.jar'], dir: 'libs') // 繁简转换
 
-    implementation 'org.jetbrains.kotlinx:kotlinx-serialization-json:1.13.0'
-    implementation 'androidx.core:core-ktx:1.20.0'
-    implementation 'androidx.core:core-splashscreen:1.2.0'
-    implementation 'androidx.documentfile:documentfile:1.1.0'
-    implementation 'androidx.profileinstaller:profileinstaller:1.4.1'
-    implementation 'androidx.webkit:webkit:1.18.0'
+    implementation libs.kotlinx.serialization.json
+    implementation libs.androidx.core
+    implementation libs.androidx.splashscreen
+    implementation libs.androidx.documentfile
+    implementation libs.androidx.profileinstaller
+    implementation libs.androidx.webkit
 
-    implementation platform('androidx.compose:compose-bom:2026.12.00')
-    implementation 'androidx.compose.ui:ui'
-    implementation 'androidx.compose.foundation:foundation'
-    implementation 'androidx.compose.material3:material3'
-    implementation 'androidx.compose.material:material-icons-extended'
-    implementation 'androidx.compose.ui:ui-tooling-preview'
-    debugImplementation 'androidx.compose.ui:ui-tooling'
+    implementation platform(libs.compose.bom)
+    implementation libs.compose.ui
+    implementation libs.compose.foundation
+    implementation libs.compose.material3
+    implementation libs.compose.icons
+    implementation libs.compose.tooling.preview
+    debugImplementation libs.compose.tooling
 
-    implementation 'androidx.activity:activity-compose:1.13.1'
-    implementation 'androidx.lifecycle:lifecycle-runtime-compose:2.11.1'
-    implementation 'androidx.lifecycle:lifecycle-viewmodel-compose:2.11.1'
-    implementation 'androidx.lifecycle:lifecycle-viewmodel-navigation3:2.11.1'
-    implementation 'androidx.navigation3:navigation3-runtime:1.2.2'
-    implementation 'androidx.navigation3:navigation3-ui:1.2.2'
+    implementation libs.androidx.activity.compose
+    implementation libs.androidx.lifecycle.runtime
+    implementation libs.androidx.lifecycle.viewmodel
+    implementation libs.androidx.lifecycle.navigation3
+    implementation libs.androidx.navigation3.runtime
+    implementation libs.androidx.navigation3.ui
 
-    implementation 'androidx.room:room-runtime:2.8.5'
-    implementation 'androidx.room:room-ktx:2.8.5'
-    ksp 'androidx.room:room-compiler:2.8.5'
+    implementation libs.androidx.room.runtime
+    implementation libs.androidx.room.ktx
+    ksp libs.androidx.room.compiler
 
-    implementation 'com.squareup.okhttp3:okhttp:5.5.1'
-    implementation 'org.jsoup:jsoup:1.24.1' // 解析中文站页面
-    implementation 'io.coil-kt.coil3:coil-compose:3.7.0'
-    implementation 'io.coil-kt.coil3:coil-network-okhttp:3.7.0'
+    implementation libs.okhttp
+    implementation libs.jsoup // 解析中文站页面
+    implementation libs.coil.compose
+    implementation libs.coil.network
 
-    testImplementation 'junit:junit:4.13.2'
-    testImplementation 'org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.2'
-    testImplementation 'org.xerial:sqlite-jdbc:3.54.1.0'
-    testImplementation 'org.robolectric:robolectric:4.18.1'
-    testImplementation 'io.github.takahirom.roborazzi:roborazzi:1.82.0'
-    testImplementation platform('androidx.compose:compose-bom:2026.12.00')
-    testImplementation 'androidx.compose.ui:ui-test-junit4'
-    debugImplementation 'androidx.compose.ui:ui-test-manifest'
+    testImplementation libs.junit
+    testImplementation libs.kotlinx.coroutines.test
+    testImplementation libs.sqlite.jdbc
+    testImplementation libs.robolectric
+    testImplementation libs.roborazzi
+    testImplementation platform(libs.compose.bom)
+    testImplementation libs.compose.test.junit4
+    debugImplementation libs.compose.test.manifest
 }
 
 ksp {
