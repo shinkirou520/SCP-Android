@@ -1,11 +1,11 @@
 package info.free.scp.data.update
 
 import android.content.Context
-import android.net.ConnectivityManager
 import android.os.SystemClock
 import android.util.Log
 import info.free.scp.BuildConfig
 import info.free.scp.Startup
+import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -19,33 +19,8 @@ import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import java.io.File
-import java.io.IOException
 
-private const val LAST_CHECK = "last_manifest_check"
 private const val WIFI_ONLY = "detail_wifi_only"
-
-internal data class DataUpdateState(
-    val catalog: CatalogVersion? = null,
-    val stagedCatalog: CatalogVersion? = null,
-    val catalogOffer: String? = null,
-    val confirmMetered: Boolean = false,
-    val parts: List<DetailPart> = emptyList(),
-    val partActions: Map<String, PartAction> = emptyMap(),
-    val fullDetail: Boolean = false,
-    val detailNeedsRebuild: Boolean = false,
-    val detailInventoryUnavailable: Boolean = false,
-    val legacyDetailPending: Boolean = false,
-    val reinstallParts: Boolean = false,
-    val obsoletePartsManifest: Boolean = false,
-    val transfer: TransferProgress? = null,
-    val cancellingDownload: Boolean = false,
-    val lastTransferKind: TransferKind? = null,
-    val busy: Boolean = false,
-    val status: String = "",
-    /** 最近一次操作失败（[status] 是失败原因），本地数据页据此显示错误色和“重试”。 */
-    val failed: Boolean = false
-)
 
 /** [ready]：等启动阶段把数据库文件换好，之前不能读写它们。 */
 internal class DataUpdates(private val context: Context, private val ready: suspend () -> Unit = Startup::awaitAll) {
@@ -54,12 +29,11 @@ internal class DataUpdates(private val context: Context, private val ready: susp
     private val prefs = context.getSharedPreferences(UPDATE_PREFS, Context.MODE_PRIVATE)
     private val databases = UpdateDatabases(context)
     private val importer = DetailPartImporter(databases)
-    private val connectivity = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-    private val manifestFile = File(context.filesDir, "scp-update-manifest.json")
+    private val manifests = ManifestStore(context, prefs)
+    private val installer = UpdateInstaller(context, databases, importer, ::network) { wifiOnly }
     private val mutableState = MutableStateFlow(DataUpdateState())
     val state = mutableState.asStateFlow()
 
-    private var manifest: UpdateManifest? = null
     private var promptedExport: String? = null
     private val downloadLock = Any()
     private var downloadJob: Job? = null
@@ -79,43 +53,34 @@ internal class DataUpdates(private val context: Context, private val ready: susp
 
     fun canConfirmCachedCatalog(): Boolean =
         state.value.catalogOffer != null && network().let { it.connected && it.metered } &&
-            !checkDue(prefs.getLong(LAST_CHECK, 0L), System.currentTimeMillis())
+            manifests.checkedRecently(System.currentTimeMillis())
 
     fun refresh() {
         scope.launch {
             ready()
             operations.withLock {
-                loadCachedManifest()
+                manifests.load()
                 runCatching { publishLocalState() }.onFailure { reportFailure(it) }
             }
         }
     }
 
     fun check(manual: Boolean = false) = runOperation("正在检查数据更新…") {
-        loadCachedManifest()
+        manifests.load()
         val now = System.currentTimeMillis()
-        val due = manual || shouldCheckManifest(manifestFile, manifest, prefs.getLong(LAST_CHECK, 0L), now)
-        val sources = releaseSources()
+        val due = manual || manifests.isStale(now)
         val job = coroutineContext.job
         if (network().connected && due) {
-            check(prefs.edit().putLong(LAST_CHECK, now).commit()) { "无法保存数据检查时间" }
-            val temporary = File.createTempFile("scp-update-", ".part", context.cacheDir)
-            try {
-                val parsed = sources.fetchManifest(temporary, preflight = {
-                    job.ensureActive()
-                    check(network().connected) { "请先连接网络" }
-                })
-                moveFile(temporary, manifestFile)
-                manifest = parsed
-            } finally {
-                deleteFile(temporary)
+            manifests.fetch(releaseSources(), now) {
+                job.ensureActive()
+                check(network().connected) { "请先连接网络" }
             }
         }
         publishLocalState()
         val connection = network()
         when {
             !connection.connected -> status(if (manual) "连接网络后可以检查更新" else "")
-            state.value.catalogOffer != null && !connection.metered -> stageCatalog(checkNotNull(manifest), false, sources, job)
+            state.value.catalogOffer != null && !connection.metered -> stageCatalog(checkNotNull(manifests.current), false, job)
             state.value.catalogOffer != null -> status("点击检查数据更新，确认使用计费网络下载目录库")
             manual && state.value.stagedCatalog != null -> status("目录更新将在下次冷启动时生效")
             manual -> status("目录已是最新")
@@ -124,18 +89,18 @@ internal class DataUpdates(private val context: Context, private val ready: susp
     }
 
     fun downloadCatalog() = runOperation("正在准备下载目录库…") {
-        loadCachedManifest()
+        manifests.load()
         publishLocalState()
         if (state.value.catalogOffer != null) {
-            stageCatalog(checkNotNull(manifest), true, releaseSources(), coroutineContext.job)
+            stageCatalog(checkNotNull(manifests.current), true, coroutineContext.job)
         } else {
             status("没有待下载的目录更新")
         }
     }
 
     fun installPart(partId: String) = runOperation("正在准备下载正文块…") {
-        loadCachedManifest()
-        val current = checkNotNull(manifest) { "请先检查数据更新" }
+        manifests.load()
+        val current = checkNotNull(manifests.current) { "请先检查数据更新" }
         val part = current.parts.firstOrNull { it.id == partId } ?: error("清单中已没有此正文块")
         databases.retryDetailOpen()
         publishLocalState()
@@ -148,14 +113,14 @@ internal class DataUpdates(private val context: Context, private val ready: susp
         val job = coroutineContext.job
         val progress = beginTransfer(job, TransferKind.SINGLE_PART, listOf(part.file.size))
         progress.startPart(1, part.label)
-        downloadAndInstallPart(current, part, releaseSources(), progress, job::ensureActive)
+        installer.installPart(current, part, releaseSources(), progress, job::ensureActive)
         publishLocalState()
         status("正文块已安装")
     }
 
     fun installAllParts() = runOperation("正在准备下载全部正文…") {
-        loadCachedManifest()
-        val current = checkNotNull(manifest) { "请先检查数据更新" }
+        manifests.load()
+        val current = checkNotNull(manifests.current) { "请先检查数据更新" }
         databases.retryDetailOpen()
         publishLocalState()
         requirePartInstallReady()
@@ -165,12 +130,13 @@ internal class DataUpdates(private val context: Context, private val ready: susp
         val job = coroutineContext.job
         val sources = releaseSources()
         val progress = beginTransfer(job, TransferKind.ALL_PARTS, pending.map { it.file.size })
-        requirePartNetwork(network())
+        installer.requirePartNetwork(network())
         var installed = 0
         val failures = installDetailParts(pending) { index, part ->
             job.ensureActive()
             progress.startPart(index, part.label)
-            downloadAndInstallPart(current, part, sources, progress, job::ensureActive)
+            installer.installPart(current, part, sources, progress, job::ensureActive)
+            debugTransfer("Applied")
             publishLocalState()
             installed++
         }
@@ -226,127 +192,20 @@ internal class DataUpdates(private val context: Context, private val ready: susp
         }
     }
 
-    private fun downloadAndInstallPart(
-        current: UpdateManifest,
-        part: DetailPart,
-        sources: ReleaseSources,
-        progress: TransferTracker,
-        checkCancelled: () -> Unit
-    ) = duringDetailPartInstall(databases.detailNeedsRebuild) {
-        requirePartNetwork(network())
-        val storage = databases.detailFile.parentFile?.takeIf(File::isDirectory) ?: context.filesDir
-        check(enoughPartSpace(part.file.rawSize, storage.usableSpace)) {
-            "可用空间不足，需要正文块原始大小的 3 倍加 50 MiB"
-        }
-        withAsset(part.file, sources, progress, ::requirePartNetwork, checkCancelled) { file ->
-            importer.validate(file, current, part)
-            checkCancelled()
-            progress.merging()
-            importer.install(file, current, part)
-        }
-    }
-
-    private fun stageCatalog(current: UpdateManifest, allowMetered: Boolean, sources: ReleaseSources, job: Job) {
+    private fun stageCatalog(current: UpdateManifest, allowMetered: Boolean, job: Job) {
         val progress = beginTransfer(job, TransferKind.CATALOG, listOf(current.catalog.size))
         progress.startPart(1, "")
-        withAsset(current.catalog, sources, progress, {
-            check(it.connected && (allowMetered || !it.metered)) { "网络已变更，请重新确认目录下载" }
-        }, job::ensureActive) { file ->
-            databases.prepareCatalog(file, current.catalogVersion) {
-                job.ensureActive()
-            }
-        }
+        installer.stageCatalog(current, allowMetered, releaseSources(), progress, job::ensureActive)
+        debugTransfer("Applied")
         publishLocalState()
         status("目录更新将在下次冷启动时生效")
     }
 
-    private fun withAsset(
-        asset: UpdateFile,
-        sources: ReleaseSources,
-        progress: TransferTracker,
-        requireNetwork: (UpdateNetwork) -> Unit,
-        checkCancelled: () -> Unit,
-        action: (File) -> Unit
-    ) {
-        val preflight = {
-            checkCancelled()
-            requireNetwork(network())
-        }
-        preflight()
-        check(context.cacheDir.usableSpace >= asset.size) { "缓存目录空间不足" }
-        val zipped = File.createTempFile("scp-update-", ".part", context.cacheDir)
-        try {
-            val unpacked = databases.newDatabaseTemp()
-            try {
-                var lastNetworkCheck = SystemClock.elapsedRealtime()
-                sources.fetch(preflight, onFallback = { progress.startAttempt(switchingSource = true) }) { source ->
-                    downloadVerifiedAsset(
-                        source, asset, zipped, unpacked, preflight, checkCancelled,
-                        onBytes = { bytes ->
-                            checkCancelled()
-                            val now = SystemClock.elapsedRealtime()
-                            if (now - lastNetworkCheck >= 250) {
-                                preflight()
-                                lastNetworkCheck = now
-                            }
-                            progress.onBytes(bytes)
-                        },
-                        onVerifying = progress::verifying
-                    )
-                }
-                checkCancelled()
-                progress.verified()
-                action(unpacked)
-                debugTransfer("Applied")
-            } finally {
-                deleteSidecars(unpacked)
-                deleteFile(unpacked)
-            }
-        } finally {
-            deleteFile(zipped)
-        }
-    }
-
-    private fun requirePartNetwork(current: UpdateNetwork) {
-        check(current.connected) { "请先连接网络" }
-        check(!wifiOnly || current.wifi) { "请连接 Wi-Fi，或关闭正文仅 Wi-Fi 下载" }
-    }
-
-    private fun loadCachedManifest() {
-        if (manifest == null) manifest = readCachedManifest(manifestFile)
-    }
+    private fun network() = UpdateNetwork.of(context)
 
     private fun publishLocalState() {
-        val catalog = runCatching { databases.installedCatalog() }.getOrNull()
-        val staged = runCatching { databases.pendingCatalog() }.getOrNull()
-        val available = manifest
-        val offer = available != null &&
-            newerCatalog(available.catalogVersion, catalog) &&
-            newerCatalog(available.catalogVersion, staged)
-        val inventory = runCatching { importer.inventory() }.getOrNull()
-        val installedParts = inventory?.parts.orEmpty()
-        val plan = if (available == null || inventory == null) emptyMap()
-        else planParts(available.partsVersion, available.parts, installedParts)
-        mutableState.update {
-            it.copy(
-                catalog = catalog,
-                stagedCatalog = staged,
-                catalogOffer = available?.catalogVersion?.exportId?.takeIf { offer },
-                confirmMetered = offer && network().let { it.connected && it.metered },
-                parts = available?.parts.orEmpty(),
-                partActions = plan,
-                fullDetail = inventory?.fullImport == true,
-                detailNeedsRebuild = databases.detailNeedsRebuild,
-                detailInventoryUnavailable = inventory == null,
-                legacyDetailPending = databases.legacyDetailPending,
-                reinstallParts = available != null && installedParts.values.any {
-                    it.version.toInt() < available.partsVersion.toInt()
-                },
-                obsoletePartsManifest = available != null && installedParts.values.any {
-                    it.version.toInt() > available.partsVersion.toInt()
-                }
-            )
-        }
+        val local = LocalUpdateState(manifests.current, databases, importer)
+        mutableState.update { local.applyTo(it, network()) }
     }
 
     private fun runOperation(progress: String, action: CoroutineScope.() -> Unit) {
@@ -398,22 +257,4 @@ internal class DataUpdates(private val context: Context, private val ready: susp
         mutableState.update { it.copy(status = message, failed = false) }
     }
 
-    @Suppress("DEPRECATION")
-    private fun network(): UpdateNetwork {
-        val active = connectivity.activeNetworkInfo
-        return UpdateNetwork(active?.isConnected == true, connectivity.isActiveNetworkMetered,
-            active?.type == ConnectivityManager.TYPE_WIFI)
-    }
-
-    private data class UpdateNetwork(val connected: Boolean, val metered: Boolean, val wifi: Boolean)
-}
-
-internal fun dataUpdateFailureMessage(failure: Throwable): String = when (failure) {
-    is DetailRebuildFailure -> failure.cause?.let { "正文库重建失败。${dataUpdateFailureMessage(it)}" }
-        ?: "正文库重建失败，请重试。"
-    is IOException -> "数据下载或文件读写失败。"
-    is IllegalArgumentException, is IllegalStateException -> failure.message
-        ?.takeIf { message -> message.any { it in '\u4e00'..'\u9fff' } }
-        ?: "数据更新失败，请重试。"
-    else -> "数据更新失败，请重试。"
 }
