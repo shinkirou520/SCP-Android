@@ -111,11 +111,15 @@ function dress(scope) {
 function redact(scope) {
   /* 大多数文章没有方块，先整篇看一眼，不用逐个节点找 */
   if (!/█|■■/.test(scope.textContent)) return;
-  var walker = document.createTreeWalker(scope, NodeFilter.SHOW_TEXT), found = [], node;
-  while ((node = walker.nextNode())) if (/█|■■/.test(node.data)) found.push(node);
+  /* 收起的部分整块跳过，打开时再处理 */
+  var walker = document.createTreeWalker(scope, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT, function (node) {
+    if (node.nodeType === 3) return NodeFilter.FILTER_ACCEPT;
+    return node.classList.contains('r-wait') ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_SKIP;
+  }), found = [], node;
+  while ((node = walker.nextNode())) if (node.data.indexOf('█') >= 0 || node.data.indexOf('■■') >= 0) found.push(node);
   found.forEach(function (node) {
     var host = node.parentElement;
-    if (host.closest('.r-wait, .code, pre, tt, script, style, textarea, svg')) return;
+    if (host.closest('.code, pre, tt, script, style, textarea, svg')) return;
     var block = host.closest('p, td, li, div');
     if (block && block.querySelector('br')) {
       var text = block.textContent.replace(/\s/g, '');

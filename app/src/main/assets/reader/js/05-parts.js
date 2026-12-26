@@ -24,10 +24,18 @@ function setLineLength() {
 }
 function guess(node) {
   if (node.rGuess !== undefined) return node.rGuess;
-  var text = node.textContent.length, extra = blocksIn(node) + (node.nodeName === 'P' ? 30 : node.nodeName === 'IMG' ? 260 : 0);
-  /* 还没打开的部分不占地方 */
-  $$('.r-wait', node).forEach(function (hidden) { text -= hidden.textContent.length; extra -= blocksIn(hidden); });
-  return node.rGuess = Math.ceil(text / perLine) * 29 + 16 + extra;
+  var sum = tally(node);
+  return node.rGuess = Math.ceil(sum[0] / perLine) * 29 + 16 + sum[1];
+}
+/* 字数，和段落、图片额外占的高度。收起的部分不占地方，整块跳过；里面没有收起的部分时直接问浏览器 */
+function tally(node) {
+  var text = 0, extra = node.nodeName === 'P' ? 30 : node.nodeName === 'IMG' ? 260 : 0;
+  if (!node.querySelector('.r-wait')) return [node.textContent.length, extra + blocksIn(node)];
+  for (var child = node.firstChild; child; child = child.nextSibling) {
+    if (child.nodeType === 3) text += child.length;
+    else if (child.nodeType === 1 && !child.classList.contains('r-wait')) { var part = tally(child); text += part[0]; extra += part[1]; }
+  }
+  return [text, extra];
 }
 function blocksIn(node) { return node.getElementsByTagName('p').length * 30 + node.getElementsByTagName('img').length * 260; }
 /* 把 host 的子元素按大约一屏半一组包起来。特别长的引用框、标签页、折叠块在内部再分一层 */
