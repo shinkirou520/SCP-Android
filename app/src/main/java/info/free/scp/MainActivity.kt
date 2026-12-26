@@ -2,6 +2,7 @@ package info.free.scp
 
 import android.content.Intent
 import android.os.Bundle
+import android.os.SystemClock
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -16,6 +17,7 @@ import info.free.scp.ui.ScpApp
 import info.free.scp.ui.reader.WebViewPool
 import info.free.scp.ui.theme.AppTheme
 import info.free.scp.util.PreferenceUtil
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 
@@ -24,14 +26,18 @@ class MainActivity : ComponentActivity() {
     private val pendingLink = MutableStateFlow<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        installSplashScreen()
+        val opened = SystemClock.uptimeMillis()
+        // 用户数据通常几十毫秒就绪，这段时间留在启动画面，不闪一下占位页；恢复备份时间长，换成有说明的页面
+        installSplashScreen().setKeepOnScreenCondition { !Startup.ready.value && SystemClock.uptimeMillis() - opened < 600 }
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         if (savedInstanceState == null) {
             pendingLink.value = linkFrom(intent)
             Startup.scope.launch {
-                Startup.await()
+                Startup.awaitUserData()
                 PreferenceUtil.addPoints(1) // 每次启动 +1，沿用原版规则
+                Startup.awaitAll()
+                delay(UPDATE_CHECK_DELAY) // 先让首页的内容加载完
                 ScpApplication.dataUpdates.check()
             }
         }
@@ -59,6 +65,7 @@ class MainActivity : ComponentActivity() {
 
     companion object {
         const val EXTRA_LINK = "link"
+        private const val UPDATE_CHECK_DELAY = 3_000L
 
         private val sharedLink = Regex("https?://scp-wiki-cn\\.wikidot\\.com/[^\\s#?]+", RegexOption.IGNORE_CASE)
 

@@ -1,6 +1,7 @@
 package info.free.scp.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.ReportDrawnWhen
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
@@ -96,6 +97,7 @@ private val TwoPaneWidth = 840.dp
 @Composable
 fun ScpApp(pendingLink: StateFlow<String?>, onLinkOpened: () -> Unit) {
     val ready by Startup.ready.collectAsStateWithLifecycle()
+    ReportDrawnWhen { ready } // 系统日志里的 Fully drawn，用来量启动时间
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         if (!ready) {
             StartupScreen()
@@ -124,7 +126,7 @@ fun ScpApp(pendingLink: StateFlow<String?>, onLinkOpened: () -> Unit) {
     }
 }
 
-/** 首次安装要把内置目录解出来，约几秒；平时一闪而过。 */
+/** 只在恢复备份、替换用户数据时看得到，平时用户数据在启动画面结束前就已就绪。 */
 @Composable
 private fun StartupScreen() {
     Column(
@@ -139,7 +141,7 @@ private fun StartupScreen() {
             tint = MaterialTheme.colorScheme.primary
         )
         CircularProgressIndicator(Modifier.size(28.dp), strokeWidth = 3.dp)
-        Text("正在准备目录", Modifier.padding(top = 16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text("正在准备用户数据", Modifier.padding(top = 16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 

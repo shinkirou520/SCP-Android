@@ -5,6 +5,7 @@ import android.net.ConnectivityManager
 import android.os.SystemClock
 import android.util.Log
 import info.free.scp.BuildConfig
+import info.free.scp.Startup
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -46,7 +47,8 @@ internal data class DataUpdateState(
     val failed: Boolean = false
 )
 
-internal class DataUpdates(private val context: Context) {
+/** [ready]：等启动阶段把数据库文件换好，之前不能读写它们。 */
+internal class DataUpdates(private val context: Context, private val ready: suspend () -> Unit = Startup::awaitAll) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val operations = Mutex()
     private val prefs = context.getSharedPreferences(UPDATE_PREFS, Context.MODE_PRIVATE)
@@ -81,6 +83,7 @@ internal class DataUpdates(private val context: Context) {
 
     fun refresh() {
         scope.launch {
+            ready()
             operations.withLock {
                 loadCachedManifest()
                 runCatching { publishLocalState() }.onFailure { reportFailure(it) }
@@ -348,6 +351,7 @@ internal class DataUpdates(private val context: Context) {
 
     private fun runOperation(progress: String, action: CoroutineScope.() -> Unit) {
         scope.launch {
+            ready()
             operations.withLock {
                 try {
                     mutableState.update {

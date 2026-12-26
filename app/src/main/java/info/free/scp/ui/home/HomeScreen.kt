@@ -19,11 +19,11 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.TrendingUp
 import androidx.compose.material.icons.outlined.Casino
 import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Tag
-import androidx.compose.material.icons.automirrored.outlined.TrendingUp
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -34,6 +34,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -43,6 +44,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import info.free.scp.Startup
 import info.free.scp.bean.FeedModel
 import info.free.scp.data.catalog.CatalogEntry
 import info.free.scp.data.feed.FeedIndexUiState
@@ -62,6 +64,7 @@ import info.free.scp.ui.common.toDocItem
 import info.free.scp.ui.nav.LocalNavigator
 import info.free.scp.ui.nav.Route
 import info.free.scp.ui.theme.MonoStyle
+import kotlinx.coroutines.delay
 
 fun FeedModel.toDocItem(): DocItem = DocItem(
     link = link,
@@ -75,7 +78,14 @@ fun HomeScreen(model: HomeViewModel = viewModel { HomeViewModel() }) {
     val feed by model.feed.collectAsStateWithLifecycle()
     val picks by model.picks.collectAsStateWithLifecycle()
     val continuing by model.continuing.collectAsStateWithLifecycle()
-    HomeContent(feed, picks, continuing, onRetryFeed = model::loadFeed, onShuffle = model::shufflePicks)
+    // 首次安装要把内置目录解出来，约几秒；平时很快就好，不闪这一行
+    val preparing by produceState(false) {
+        delay(400)
+        value = !Startup.catalogReady.value
+        Startup.awaitCatalog()
+        value = false
+    }
+    HomeContent(feed, picks, continuing, onRetryFeed = model::loadFeed, onShuffle = model::shufflePicks, preparing = preparing)
 }
 
 @Composable
@@ -84,7 +94,8 @@ internal fun HomeContent(
     picks: List<CatalogEntry>,
     continuing: List<ReadingItem>,
     onRetryFeed: () -> Unit,
-    onShuffle: () -> Unit
+    onShuffle: () -> Unit,
+    preparing: Boolean = false
 ) {
     val navigator = LocalNavigator.current
     // 上次没加载成功（例如当时断网），回到首页时再试
@@ -99,6 +110,12 @@ internal fun HomeContent(
             ) {
                 item(key = "header") { HomeHeader(twoColumns) { navigator.push(Route.Search()) } }
                 item(key = "shortcuts") { Shortcuts(navigator::push) }
+                if (preparing) item(key = "preparing") {
+                    Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        LinearProgressIndicator(Modifier.fillMaxWidth())
+                        Text("正在准备目录，稍后就能浏览和搜索", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
                 if (continuing.isNotEmpty()) {
                     item(key = "continue") {
                         SectionHeader("继续阅读", action = "历史", onAction = {

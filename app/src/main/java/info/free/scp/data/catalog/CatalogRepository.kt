@@ -14,7 +14,7 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 
-/** 目录、标签和正文检索的唯一入口。所有方法都在 IO 线程执行，并等待启动阶段的目录安装完成。 */
+/** 目录、标签和正文检索的唯一入口。所有方法都在 IO 线程执行，并等待启动阶段对应的数据库就绪。 */
 object CatalogRepository {
     private class Session(val dao: ScpDao, val hasPages: Boolean, val hasTags: Boolean) {
         val sql = CatalogSql(hasPages)
@@ -32,7 +32,7 @@ object CatalogRepository {
     }
 
     private suspend fun <T> query(fallback: T, block: Session.() -> T): T {
-        Startup.await()
+        Startup.awaitCatalog()
         return withContext(Dispatchers.IO) { session()?.block() ?: fallback }
     }
 
@@ -102,7 +102,7 @@ object CatalogRepository {
         query(emptyMap()) { if (hasTags && hasPages) counts(build()).associate { it.name to it.count } else emptyMap() }
 
     suspend fun hasDetailSearch(): Boolean {
-        Startup.await()
+        Startup.awaitDetail()
         return DetailDatabase.ready
     }
 
@@ -111,7 +111,7 @@ object CatalogRepository {
      * 不建全文索引，不占额外空间；为什么这样选见 docs/search-performance.md。
      */
     fun searchDetail(keyword: String): Flow<DetailSearch> = flow {
-        Startup.await()
+        Startup.awaitDetail()
         val word = keyword.trim()
         val dao = DetailDatabase.getInstance()?.detailDao()
         val last = dao?.maxRowId() ?: 0L

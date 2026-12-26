@@ -29,7 +29,7 @@ internal object DetailRepository {
     suspend fun loadOnlineTags(link: String): List<String> = parseTags((site.load(link) as? DetailReadResult.Hit)?.tags)
 
     suspend fun loadOffline(link: String): DetailReadResult {
-        Startup.await()
+        Startup.awaitDetail()
         return withContext(Dispatchers.IO) {
             try {
                 val dao = DetailDatabase.getInstance()?.detailDao() ?: return@withContext DetailReadResult.Missing

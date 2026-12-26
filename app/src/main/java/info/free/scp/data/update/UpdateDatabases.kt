@@ -132,11 +132,14 @@ internal class UpdateDatabases(private val context: Context) {
         }
     }
 
-    fun installAtColdStart(report: (String) -> Unit) {
-        // Interrupted downloads and Room probes never use the reserved staging names.
+    /** 中断的下载和检查留下的临时文件；正式的暂存文件用的是另外的名字。 */
+    fun clearLeftovers() {
         listOfNotNull(detailFile.parentFile, context.cacheDir).forEach { directory ->
             directory.listFiles { file -> file.name.startsWith("scp-update-") }?.forEach { it.delete() }
         }
+    }
+
+    fun installCatalogAtColdStart(report: (String) -> Unit) {
         try {
             if (catalogSwap.recover(::probeCatalog)) report("目录库更新已回滚")
             val pending = prefs.getBoolean(CATALOG_PENDING, false)
@@ -181,7 +184,9 @@ internal class UpdateDatabases(private val context: Context) {
                     else "目录库暂不可用，请检查可用空间后重启应用重试")
             }
         }
+    }
 
+    fun installDetailAtColdStart(report: (String) -> Unit) {
         try {
             // A swap backup only exists during a full import. The promoted file must still
             // meet full-import requirements; the restored local file may be an empty part store.

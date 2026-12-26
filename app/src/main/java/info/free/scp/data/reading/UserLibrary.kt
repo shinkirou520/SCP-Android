@@ -26,7 +26,7 @@ object UserLibrary {
     private val rules = ReadingListRepository()
 
     private fun <T> observe(source: AppInfoDatabase.() -> Flow<T>): Flow<T> = flow {
-        Startup.await()
+        Startup.awaitUserData()
         emitAll(AppInfoDatabase.getInstance().source())
     }.flowOn(Dispatchers.IO)
 
@@ -52,7 +52,7 @@ object UserLibrary {
 
     private fun write(action: ReadingListRepository.() -> Unit) {
         Startup.scope.launch(writer) {
-            Startup.await()
+            Startup.awaitUserData()
             try {
                 rules.action()
             } catch (failure: Exception) {
