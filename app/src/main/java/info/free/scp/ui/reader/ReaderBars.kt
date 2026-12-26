@@ -1,7 +1,12 @@
 package info.free.scp.ui.reader
 
 import android.webkit.WebView
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.Orientation
@@ -9,6 +14,7 @@ import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -89,8 +95,8 @@ import info.free.scp.ui.common.ScpMenuItem
 import info.free.scp.ui.common.SearchField
 import info.free.scp.ui.nav.Navigator
 import info.free.scp.ui.theme.MonoStyle
-import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
+import kotlinx.coroutines.delay
 
 @Composable
 internal fun ReaderTopBar(
@@ -342,3 +348,32 @@ internal fun FastScroller(scroll: ReaderScrollState, onScrollTo: (Int) -> Unit, 
 }
 
 private val ThumbHeight = 52.dp
+
+/** 上下两条栏。收起还是显示只在这里读：滚动中换个方向就会变，不该牵动整个页面。 */
+@Composable
+internal fun BoxScope.ReaderBars(
+    state: ReaderUiState,
+    marks: ReaderMarks,
+    actions: ReaderActions,
+    scroll: ReaderScrollState,
+    compact: Boolean,
+    twoPane: Boolean,
+    navigator: Navigator,
+    web: ReaderWebView,
+    finding: Boolean,
+    onFindClosed: () -> Unit
+) {
+    val articleShown = state.content is ReaderContent.Article
+    val visible = scroll.barsVisible || finding || !articleShown
+    AnimatedVisibility(
+        visible, Modifier.align(Alignment.TopCenter),
+        enter = slideInVertically { -it } + fadeIn(), exit = slideOutVertically { -it } + fadeOut()
+    ) {
+        if (finding) FindBar(web, onFindClosed)
+        else ReaderTopBar(state, marks, actions, scroll, compact, twoPane, navigator)
+    }
+    if (compact) AnimatedVisibility(
+        visible && !finding, Modifier.align(Alignment.BottomCenter),
+        enter = slideInVertically { it } + fadeIn(), exit = slideOutVertically { it } + fadeOut()
+    ) { ReaderBottomBar(marks, actions, articleShown) }
+}
