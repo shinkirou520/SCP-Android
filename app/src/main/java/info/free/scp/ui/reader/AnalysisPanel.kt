@@ -21,7 +21,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -54,6 +54,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -99,9 +100,8 @@ import info.free.scp.util.copyText
 /** 面板要用到的、由阅读页提供的动作和跨开关保留的状态。 */
 internal class AnalysisActions(
     val list: LazyListState,
-    /** 输入框里的草稿；选中正文里的文字提问时会预先填好。 */
-    val draft: String,
-    val onDraft: (String) -> Unit,
+    /** 输入框里的草稿；选中正文里的文字提问时会预先填好。只在输入框里读，打字时已有的结果不用重组。 */
+    val draft: MutableState<String>,
     val onCitation: (Citation) -> Unit,
     val onDocument: (Picked) -> Unit,
     val onSettings: () -> Unit
@@ -162,6 +162,7 @@ internal fun AnalysisContent(
             )
             return@Column
         }
+        val keys = remember(state.items) { cardKeys(state.items) }
         val empty = state.items.isEmpty() && state.running == null && state.failure == null
         // 新的一次分析从它的标题开始看，而不是跳到末尾
         LaunchedEffect(state.running?.label) { if (state.running != null) actions.list.animateScrollToItem(state.items.size + 1) }
@@ -185,7 +186,7 @@ internal fun AnalysisContent(
                     )
                 }
             }
-            items(state.items) { AnalysisCard(it, actions, { onRemove(it) }, { onAsk(requestOf(it.question)) }) }
+            itemsIndexed(state.items, key = { index, _ -> keys[index] }) { _, it -> AnalysisCard(it, actions, { onRemove(it) }, { onAsk(requestOf(it.question)) }) }
             state.running?.let { running ->
                 item(key = "running") {
                     OutlinedPanel(Modifier.fillMaxWidth()) {
@@ -225,10 +226,16 @@ internal fun AnalysisContent(
                 AssistChip(onClick = { onAsk(task.toRequest()) }, label = { Text(task.label) }, enabled = state.running == null && ready)
             }
         }
-        QuestionBar(actions.draft, actions.onDraft, state.running != null, ready, onStop) {
-            onAsk(questionRequest(actions.draft))
-            actions.onDraft("")
-        }
+        QuestionBar(actions.draft, state.running != null, ready, onStop) { onAsk(questionRequest(it)) }
+    }
+}
+
+/** 删掉前面一张时，后面几张的展开状态不串位。同一个问题可以问很多次，完全一样的再加序号。 */
+internal fun cardKeys(items: List<Analysis>): List<String> {
+    val seen = HashMap<String, Int>()
+    return items.map { item ->
+        val key = "${item.question}|${item.model}|${item.input}|${item.output}"
+        "$key|${seen.merge(key, 1, Int::plus)}"
     }
 }
 
@@ -469,16 +476,21 @@ private fun Rejected(claims: List<Claim>) {
 }
 
 @Composable
-private fun QuestionBar(draft: String, onDraft: (String) -> Unit, running: Boolean, ready: Boolean, onStop: () -> Unit, onSend: () -> Unit) {
+private fun QuestionBar(question: MutableState<String>, running: Boolean, ready: Boolean, onStop: () -> Unit, onAsk: (String) -> Unit) {
     val scheme = MaterialTheme.colorScheme
+    var draft by question
     val canSend = draft.isNotBlank() && ready && !running
+    val onSend = {
+        onAsk(draft)
+        draft = ""
+    }
     Row(
         Modifier.fillMaxWidth().padding(start = 16.dp, end = 12.dp, top = 8.dp, bottom = 12.dp),
         verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Surface(Modifier.weight(1f), shape = RoundedCornerShape(24.dp), color = scheme.surfaceContainerHigh) {
             BasicTextField(
-                draft, onDraft, Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 18.dp, vertical = 12.dp), maxLines = 4,
+                draft, { draft = it }, Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 18.dp, vertical = 12.dp), maxLines = 4,
                 textStyle = MaterialTheme.typography.bodyLarge.copy(color = scheme.onSurface), cursorBrush = SolidColor(scheme.primary),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send), keyboardActions = KeyboardActions(onSend = { if (canSend) onSend() }),
                 decorationBox = { inner ->

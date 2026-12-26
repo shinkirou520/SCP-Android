@@ -15,6 +15,7 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
@@ -74,6 +75,7 @@ import info.free.scp.ui.common.SkeletonRows
 import info.free.scp.ui.common.guarded
 import info.free.scp.ui.nav.LocalNavigator
 import info.free.scp.ui.nav.LocalTwoPane
+import info.free.scp.ui.nav.Navigator
 import info.free.scp.ui.nav.Route
 import info.free.scp.ui.theme.DayColors
 import info.free.scp.util.copyText
@@ -116,7 +118,8 @@ fun ReaderScreen(link: String, title: String, quote: String = "") {
     var side by rememberSaveable { mutableStateOf(SidePanel.NONE) }
     val analysis = viewModel(key = "analysis") { AnalysisViewModel() }
     val analysisList = rememberLazyListState()
-    var draft by rememberSaveable { mutableStateOf("") }
+    // 只有输入框读它，打字时不牵动整个页面
+    val draft = rememberSaveable { mutableStateOf("") }
     var pendingQuote by rememberSaveable { mutableStateOf(quote) }
     var finding by remember { mutableStateOf(false) }
     var image by remember { mutableStateOf<String?>(null) }
@@ -128,14 +131,17 @@ fun ReaderScreen(link: String, title: String, quote: String = "") {
     BoxWithConstraints(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         val compact = maxWidth < 600.dp
         val besides = maxWidth >= 840.dp
+        val currentBesides by rememberUpdatedState(besides)
         val insets = WindowInsets.safeDrawing.asPaddingValues()
         val topInset = insets.calculateTopPadding() + ReaderTopBarHeight
         val bottomInset = insets.calculateBottomPadding() + if (compact) ReaderBottomBarHeight else 0.dp
         val isWeb = state.content == ReaderContent.Web
 
         // 原版样式按日间配色排，夜间由 WebView 整页加深；这里再给深色就会重复
-        val look = if (state.original) readerLook(DayColors, settings.reader, false, topInset.value, bottomInset.value)
-        else readerLook(MaterialTheme.colorScheme, settings.reader, night, topInset.value, bottomInset.value)
+        val colors = if (state.original) DayColors else MaterialTheme.colorScheme
+        val look = remember(colors, settings.reader, night, state.original, topInset, bottomInset) {
+            readerLook(colors, settings.reader, night && !state.original, topInset.value, bottomInset.value)
+        }
         val currentLook by rememberUpdatedState(look)
 
         val web = remember { WebViewPool.obtain(context) }
@@ -198,7 +204,7 @@ fun ReaderScreen(link: String, title: String, quote: String = "") {
         }
         DisposableEffect(web) {
             web.onAsk = { selected ->
-                draft = "“${selected.take(300)}”是什么意思？"
+                draft.value = "“${selected.take(300)}”是什么意思？"
                 side = SidePanel.ANALYSIS
             }
             web.onScroll = { y, range ->
@@ -240,7 +246,8 @@ fun ReaderScreen(link: String, title: String, quote: String = "") {
             }
         }
 
-        val actions = ReaderActions(
+        // 整页共用一份，状态在点按时才读；每次重组都换新的话，两条栏和面板里的卡片全要跟着重组
+        val actions = remember(model, web, activity) { ReaderActions(
             onContents = {
                 web.evaluateJavascript("Reader.toc()") { result ->
                     toc = parseToc(result)
@@ -248,9 +255,9 @@ fun ReaderScreen(link: String, title: String, quote: String = "") {
                 }
             },
             onLike = {
-                if (marks.liked) UserLibrary.unlike(link, state.title)
+                if (model.marks.value.liked) UserLibrary.unlike(link, model.state.value.title)
                 else {
-                    UserLibrary.like(link, state.title)
+                    UserLibrary.like(link, model.state.value.title)
                     scope.launch {
                         val chosen = snackbar.showSnackbar("已加入默认收藏夹", "换收藏夹", duration = SnackbarDuration.Short)
                         if (chosen == SnackbarResult.ActionPerformed) sheet = ReaderSheet.BOXES
@@ -259,14 +266,14 @@ fun ReaderScreen(link: String, title: String, quote: String = "") {
             },
             onChooseBox = { sheet = ReaderSheet.BOXES },
             onRead = {
-                val read = !marks.read
-                UserLibrary.setRead(link, state.title, read)
+                val read = !model.marks.value.read
+                UserLibrary.setRead(link, model.state.value.title, read)
                 scope.launch {
                     val undone = snackbar.showSnackbar(if (read) "已标为已读" else "已标为未读", "撤销", duration = SnackbarDuration.Short)
-                    if (undone == SnackbarResult.ActionPerformed) UserLibrary.setRead(link, state.title, !read)
+                    if (undone == SnackbarResult.ActionPerformed) UserLibrary.setRead(link, model.state.value.title, !read)
                 }
             },
-            onLater = { UserLibrary.setLater(link, state.title, !marks.later) },
+            onLater = { UserLibrary.setLater(link, model.state.value.title, !model.marks.value.later) },
             onComments = { side = if (side == SidePanel.COMMENTS) SidePanel.NONE else SidePanel.COMMENTS },
             onAnalysis = { side = if (side == SidePanel.ANALYSIS) SidePanel.NONE else SidePanel.ANALYSIS },
             onStyle = { sheet = ReaderSheet.STYLE },
@@ -275,14 +282,14 @@ fun ReaderScreen(link: String, title: String, quote: String = "") {
                 finding = true
             },
             onExpandAll = { web.evaluateJavascript("window.Reader&&Reader.expandAll()", null) },
-            onTraditional = { model.setTraditional(!state.traditional) },
+            onTraditional = { model.setTraditional(!model.state.value.traditional) },
             onWebMode = model::toggleWeb,
-            onReload = { if (isWeb) web.reload() else model.load(forceOnline = true) },
+            onReload = { if (model.state.value.content == ReaderContent.Web) web.reload() else model.load(forceOnline = true) },
             onBrowser = { context.openInBrowser(DetailLinkResolver.toFullUrl(link)) },
             onCopyLink = { context.copyText(DetailLinkResolver.toFullUrl(link)) },
             onShareLink = {
                 val send = Intent(Intent.ACTION_SEND).setType("text/plain")
-                    .putExtra(Intent.EXTRA_TEXT, "${state.title}\n${DetailLinkResolver.toFullUrl(link)}")
+                    .putExtra(Intent.EXTRA_TEXT, "${model.state.value.title}\n${DetailLinkResolver.toFullUrl(link)}")
                 context.startActivity(Intent.createChooser(send, null))
             },
             onShareImage = {
@@ -292,39 +299,39 @@ fun ReaderScreen(link: String, title: String, quote: String = "") {
                     captured.floatValue = 0f
                     capture = scope.launch {
                         try {
-                            ReaderCapture.shareLongImage(host, web, state.title) { captured.floatValue = it }?.let { context.toast(it) }
+                            ReaderCapture.shareLongImage(host, web, model.state.value.title) { captured.floatValue = it }?.let { context.toast(it) }
                         } finally {
                             capturing = false
                         }
                     }
                 }
             }
-        )
+        ) }
 
         val article = (state.content as? ReaderContent.Article)?.let { content ->
             remember(link, state.title, content.html) { AnalysisArticle(link, state.title, content.html) }
         }
-        val analysisActions = AnalysisActions(
-            analysisList, draft, { draft = it },
+        val analysisActions = remember(model, web) { AnalysisActions(
+            analysisList, draft,
             onCitation = { citation ->
-                if (!besides) side = SidePanel.NONE
+                if (!currentBesides) side = SidePanel.NONE
                 if (!citation.main) navigator.openLinked(citation.link, citation.title, citation.quote)
                 else showQuote(citation.quote) {
-                    if (!besides) scope.launch {
+                    if (!currentBesides) scope.launch {
                         val chosen = snackbar.showSnackbar("已跳到引文所在的位置", "回到解读", duration = SnackbarDuration.Long)
                         if (chosen == SnackbarResult.ActionPerformed) side = SidePanel.ANALYSIS
                     }
                 }
             },
             onDocument = { doc ->
-                if (!besides) side = SidePanel.NONE
+                if (!currentBesides) side = SidePanel.NONE
                 navigator.openLinked(doc.link, doc.title)
             },
             onSettings = {
-                if (!besides) side = SidePanel.NONE
+                if (!currentBesides) side = SidePanel.NONE
                 navigator.push(Route.AiSettings)
             }
-        )
+        ) }
 
         Row(Modifier.fillMaxSize()) {
             Box(Modifier.weight(1f).fillMaxHeight()) {
@@ -362,20 +369,7 @@ fun ReaderScreen(link: String, title: String, quote: String = "") {
                         Modifier.fillMaxWidth().windowInsetsTopHeight(WindowInsets.statusBars)
                             .background(MaterialTheme.colorScheme.background.copy(alpha = 0.92f))
                     )
-                    val barsVisible = scroll.barsVisible || isWeb || finding || state.content !is ReaderContent.Article
-                    androidx.compose.animation.AnimatedVisibility(
-                        barsVisible, Modifier.align(Alignment.TopCenter),
-                        enter = slideInVertically { -it } + fadeIn(), exit = slideOutVertically { -it } + fadeOut()
-                    ) {
-                        if (finding) FindBar(web) { finding = false }
-                        else ReaderTopBar(state, marks, actions, scroll, compact, twoPane, navigator)
-                    }
-                    if (compact) {
-                        androidx.compose.animation.AnimatedVisibility(
-                            barsVisible && !finding, Modifier.align(Alignment.BottomCenter),
-                            enter = slideInVertically { it } + fadeIn(), exit = slideOutVertically { it } + fadeOut()
-                        ) { ReaderBottomBar(marks, actions, articleShown = state.content is ReaderContent.Article) }
-                    }
+                    ReaderBars(state, marks, actions, scroll, compact, twoPane, navigator, web, finding) { finding = false }
                 }
             }
             AnimatedVisibility(
@@ -426,6 +420,35 @@ fun ReaderScreen(link: String, title: String, quote: String = "") {
     }
 }
 
+/** 上下两条栏。收起还是显示只在这里读：滚动中换个方向就会变，不该牵动整个页面。 */
+@Composable
+private fun BoxScope.ReaderBars(
+    state: ReaderUiState,
+    marks: ReaderMarks,
+    actions: ReaderActions,
+    scroll: ReaderScrollState,
+    compact: Boolean,
+    twoPane: Boolean,
+    navigator: Navigator,
+    web: ReaderWebView,
+    finding: Boolean,
+    onFindClosed: () -> Unit
+) {
+    val articleShown = state.content is ReaderContent.Article
+    val visible = scroll.barsVisible || finding || !articleShown
+    AnimatedVisibility(
+        visible, Modifier.align(Alignment.TopCenter),
+        enter = slideInVertically { -it } + fadeIn(), exit = slideOutVertically { -it } + fadeOut()
+    ) {
+        if (finding) FindBar(web, onFindClosed)
+        else ReaderTopBar(state, marks, actions, scroll, compact, twoPane, navigator)
+    }
+    if (compact) AnimatedVisibility(
+        visible && !finding, Modifier.align(Alignment.BottomCenter),
+        enter = slideInVertically { it } + fadeIn(), exit = slideOutVertically { it } + fadeOut()
+    ) { ReaderBottomBar(marks, actions, articleShown) }
+}
+
 /** 弹窗在自己的窗口里，不会被截进长图。 */
 @Composable
 private fun CaptureProgress(progress: FloatState, onCancel: () -> Unit) {
@@ -443,7 +466,7 @@ private const val READY_TIMEOUT = 12_000L
 private fun openReaderLink(
     uri: Uri,
     state: ReaderUiState,
-    navigator: info.free.scp.ui.nav.Navigator,
+    navigator: Navigator,
     context: android.content.Context,
     showImage: (String) -> Unit
 ) {

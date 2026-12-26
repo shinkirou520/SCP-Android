@@ -37,6 +37,7 @@ import info.free.scp.ui.reader.ReaderWebView
 import info.free.scp.util.PreferenceUtil
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -92,7 +93,7 @@ class ScreensTest {
 
     @Test
     fun walkThroughEveryLayout() {
-        rule.waitUntil(30_000) { Startup.ready.value }
+        runBlocking { withTimeout(60_000) { Startup.awaitAll() } }
         seedArticle()
         AiSettings.box = object : KeyBox {
             override fun seal(text: String) = "sealed:$text"
@@ -212,6 +213,28 @@ class ScreensTest {
         assertEquals(4, PreferenceUtil.getPoint())
     }
 
+    /** 滚动中上下栏收起又出现、在面板里打字，都不该让整个阅读页或已有的结果重组。 */
+    private fun checkRecompositions() {
+        val page = readerPage()
+        val bars = RecompositionCounter.count {
+            repeat(4) {
+                rule.runOnUiThread { page.onMessage?.invoke(JSONObject().put("t", "tap")) }
+                rule.waitForIdle()
+            }
+        }
+        val typing = RecompositionCounter.count {
+            "谁写的".forEach {
+                rule.onNode(hasSetTextAction()).performTextInput(it.toString())
+                rule.waitForIdle()
+            }
+        }
+        println("重组次数 上下栏：$bars\n重组次数 打字：$typing")
+        listOf(bars, typing).forEach { counts ->
+            listOf("ReaderScreen", "AnalysisContent", "AnalysisCard").forEach { assertEquals("$it $counts", null, counts[it]) }
+        }
+        rule.onNode(hasSetTextAction()).performTextReplacement("")
+    }
+
     private lateinit var activity: MainActivity
 
     private fun launch(name: String, qualifiers: String, steps: () -> Unit) {
@@ -302,6 +325,7 @@ class ScreensTest {
             // 全屏阅读时有地方把解读放在文章旁边
             tap(hasContentDescription("全屏阅读"))
             analyse(hasContentDescription("AI 解读"))
+            checkRecompositions()
             tap(hasContentDescription("关闭解读"))
             tap(hasContentDescription("恢复双栏"))
         }

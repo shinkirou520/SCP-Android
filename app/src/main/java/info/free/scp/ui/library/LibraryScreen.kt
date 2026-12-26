@@ -174,20 +174,24 @@ internal fun RecordList(
     val marks = rememberMarks()
     val menu = rememberDocMenu()
     val positions = remember(records) { ReadingPositions.instance.all() }
-    val rows = remember(records) { records.map { it to dayLabel(it.viewTime.time) } }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = padding) {
-        itemsIndexed(rows, key = { _, (record, _) -> record.link }) { index, (record, day) ->
+        itemsIndexed(records, key = { _, record -> record.link }) { index, record ->
             Column(Modifier.animateItem()) {
-                if (grouped && (index == 0 || rows[index - 1].second != day)) GroupLabel(day)
+                // 历史可能有几千条，日期等露出来再算
+                val previous = records.getOrNull(index - 1)?.viewTime
+                val day = remember(record.viewTime) { dayLabel(record.viewTime.time) }
+                val newDay = remember(record.viewTime, previous) { previous == null || dayLabel(previous.time) != day }
+                if (grouped && newDay) GroupLabel(day)
                 else if (index > 0) HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
-                val progress = positions[normalizeLink(record.link)]?.fraction
-                val item = DocItem(
-                    record.link, record.title,
-                    meta = listOfNotNull(
-                        if (grouped) timeOf(record.viewTime.time) else "$day 加入",
-                        progress?.let { "读到 ${(it * 100).toInt()}%" }
-                    ).joinToString(" · ")
-                )
+                val item = remember(record, positions) {
+                    DocItem(
+                        record.link, record.title,
+                        meta = listOfNotNull(
+                            if (grouped) timeOf(record.viewTime.time) else "$day 加入",
+                            positions[normalizeLink(record.link)]?.let { "读到 ${(it.fraction * 100).toInt()}%" }
+                        ).joinToString(" · ")
+                    )
+                }
                 DocRow(item, { opener.open(item) }, marks = marks.of(record.link).copy(later = false),
                     selected = opener.isOpen(record.link), onLongClick = { menu.show(item) })
             }

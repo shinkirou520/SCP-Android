@@ -10,8 +10,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Sort
@@ -28,6 +28,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -40,7 +41,6 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import info.free.scp.Startup
-import info.free.scp.ui.common.launchGuarded
 import info.free.scp.data.catalog.CatalogEntry
 import info.free.scp.data.catalog.CatalogGroup
 import info.free.scp.data.catalog.CatalogRepository
@@ -57,12 +57,14 @@ import info.free.scp.ui.common.ScpDropdownMenu
 import info.free.scp.ui.common.ScpMenuItem
 import info.free.scp.ui.common.ScpTopBar
 import info.free.scp.ui.common.SkeletonRows
+import info.free.scp.ui.common.launchGuarded
 import info.free.scp.ui.common.rememberDocMenu
 import info.free.scp.ui.common.rememberDocOpener
 import info.free.scp.ui.common.rememberMarks
 import info.free.scp.ui.common.toDocItem
 import info.free.scp.ui.nav.LocalNavigator
 import info.free.scp.ui.nav.Route
+import info.free.scp.util.normalizeLink
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -148,13 +150,18 @@ internal fun DocListContent(category: Category, state: DocListState, onSelect: (
         entries?.let { all -> order.sort(all.filter { objectClass == null || it.objectClass == objectClass?.key }).map { it.toDocItem() } }
     }
     // 正在读的那篇保留在列表里，不会一标已读就从眼前消失
-    val shown = if (settings.hideRead) sorted?.filter { !marks.of(it.link).read || navigator.openLink == info.free.scp.util.normalizeLink(it.link) }
-        else sorted
+    val shown by remember(sorted, settings.hideRead) {
+        derivedStateOf {
+            if (!settings.hideRead) sorted
+            else navigator.openLink.let { open -> sorted?.filter { !marks.of(it.link).read || open == normalizeLink(it.link) } }
+        }
+    }
+    val docs = shown
 
     Scaffold(
         modifier = Modifier.nestedScroll(scroll.nestedScrollConnection),
         topBar = {
-            ScpTopBar(category.title, navigator::back, scroll, subtitle = shown?.let { "${it.size} 篇" } ?: " ") {
+            ScpTopBar(category.title, navigator::back, scroll, subtitle = docs?.let { "${it.size} 篇" } ?: " ") {
                 IconButton(onClick = { navigator.push(Route.Search()) }) { Icon(Icons.Outlined.Search, contentDescription = "搜索") }
                 OrderMenu(orders, order) { order = it }
                 FilterMenu(classes, objectClass, settings.hideRead) { objectClass = it }
@@ -169,12 +176,12 @@ internal fun DocListContent(category: Category, state: DocListState, onSelect: (
                 }
                 LaunchedEffect(state.group, order, objectClass) { if (list.firstVisibleItemIndex > 0) list.scrollToItem(0) }
                 when {
-                    shown == null -> SkeletonRows(8)
-                    shown.isEmpty() -> MessageState(
+                    docs == null -> SkeletonRows(8)
+                    docs.isEmpty() -> MessageState(
                         "没有符合条件的文档",
                         message = if (settings.hideRead) "已读文档被隐藏了，可以在筛选里重新显示" else null
                     )
-                    else -> DocList(shown, marks, list, bottom = padding.calculateBottomPadding() + 24.dp)
+                    else -> DocList(docs, marks, list, bottom = padding.calculateBottomPadding() + 24.dp)
                 }
             }
         }
@@ -255,7 +262,10 @@ internal fun LabelWithCount(label: String, count: Int) {
     }
 }
 
-/** 目录、搜索、标签、榜单共用的文档列表。 */
+/**
+ * 目录、搜索、标签、榜单共用的文档列表。没有给每行指定 key：换关键词、换排序后内容整个不同，
+ * 有 key 的话列表会追着原来第一行跑到它的新位置，而不是从头看起。
+ */
 @Composable
 internal fun DocList(
     items: List<DocItem>,
