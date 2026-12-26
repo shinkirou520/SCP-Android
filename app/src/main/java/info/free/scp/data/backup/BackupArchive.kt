@@ -110,9 +110,12 @@ internal object BackupArchive {
 
     private fun info(folder: BackupFolder): BackupInfo {
         val text = folder.read(MANIFEST).use { input ->
-            val bytes = input.readNBytes(MANIFEST_LIMIT.toInt() + 1)
-            require(bytes.size <= MANIFEST_LIMIT) { "备份清单过大" }
-            bytes.decodeToString()
+            // InputStream.readNBytes 要 Android 13 才有
+            val bytes = ByteArray(MANIFEST_LIMIT.toInt() + 1)
+            var size = 0
+            while (size < bytes.size) size += input.read(bytes, size, bytes.size - size).also { if (it < 0) break }
+            require(size <= MANIFEST_LIMIT) { "备份清单过大" }
+            bytes.decodeToString(0, size)
         }
         val manifest = try {
             json.decodeFromString<BackupManifest>(text)
