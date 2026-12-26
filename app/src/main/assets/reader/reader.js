@@ -34,7 +34,10 @@
       panel.style.display = i === index ? 'block' : 'none';
       if (i === index) wake(panel);
     });
-    var chosen = nav.children[index];
+  }
+  /* 标签太多时，把选中的那个滚到看得见的地方 */
+  function showTab(set) {
+    var nav = directChild(set, 'yui-nav'), chosen = nav && directChild(nav, 'selected');
     if (chosen && chosen.offsetParent) nav.scrollLeft = chosen.offsetLeft - nav.offsetLeft - 24;
   }
   /* 收起的折叠块和没选中的标签页先标上 r-wait，打开时才整理；长文大半内容都在里面 */
@@ -56,13 +59,16 @@
   function reveal(element, keepLabel) {
     /* 恢复位置时，停在折叠块的标题上不等于要展开它 */
     var start = keepLabel && element.classList.contains('collapsible-block-folded') ? element.parentElement.parentElement : element.parentElement;
+    var sets = [];
     for (var node = start; node && node !== document.body; node = node.parentElement) {
       if (node.classList.contains('collapsible-block') && !isOpen(node)) setFold(node, true);
       var content = node.parentElement;
       if (content && content.classList.contains('yui-content')) {
         selectTab(content.parentElement, Array.prototype.indexOf.call(content.children, node));
+        sets.push(content.parentElement);
       }
     }
+    sets.forEach(showTab);
   }
 
   /* ---------- 夜间配色 ---------- */
@@ -152,8 +158,7 @@
     });
     /* 著作信息原本是 CSS :target 弹窗，改成正文末尾的折叠块 */
     $$('.modalcontainer').forEach(function (modal) {
-      $$('iframe', modal).forEach(function (frame) { frame.remove(); });
-      $$('hr', modal).forEach(function (hr) { hr.remove(); });
+      $$('iframe, hr', modal).forEach(function (el) { el.remove(); });
       var heading = modal.querySelector('h2'); if (heading) heading.remove();
       var block = document.createElement('div');
       block.className = 'collapsible-block licensebox';
@@ -166,13 +171,9 @@
       if (target.textContent.trim()) main().appendChild(block);
     });
     $$('.collapsible-block-link').forEach(function (link) { if (!link.textContent.trim()) link.classList.add('r-nolabel'); else if (/^\s*[+＋\-–—▶►▼▷]/.test(link.textContent)) link.classList.add('r-signed'); });
-    /* 跨站框架、返回按钮等功能框架在应用里没有意义；作者嵌入的 HTML 块给一个可用的高度 */
+    /* 作者嵌入的 HTML 块给一个可用的高度；没用的框架在 ReaderHtml.kt 里已经去掉 */
     $$('iframe').forEach(function (frame) {
-      var src = frame.getAttribute('src') || '';
-      if (!src || /interwiki|styleframe|backmodule|credit(%3A|:)|resize-iframe|translation(%3A|:)|licensing/i.test(src)) { frame.remove(); return; }
-      var tall = parseInt(frame.style.height || frame.getAttribute('height'), 10);
-      if (!tall) frame.classList.add('r-block');
-      frame.loading = 'lazy';
+      if (!parseInt(frame.style.height || frame.getAttribute('height'), 10)) frame.classList.add('r-block');
     });
     if (original) return;
     var level = { dark: '#2f9e58', vlam: '#2b77c4', keneq: '#d9a400', ekhi: '#e07b1a', amida: '#c4342d', notice: '#2f9e58', caution: '#2b77c4', warning: '#d9a400', danger: '#e07b1a', critical: '#c4342d', '待观察': '#2f9e58', '需谨慎': '#2b77c4', '警告': '#d9a400', '危险': '#e07b1a', '危急': '#c4342d', '危殆': '#c4342d' };
@@ -254,14 +255,13 @@
   }
   /* 涂抹用的方块连成一条。拼成图案的（一段里大半都是方块）不处理 */
   function redact(scope) {
-    var walker = document.createTreeWalker(scope, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT, function (node) {
-      if (node.nodeType === 3) return NodeFilter.FILTER_ACCEPT;
-      return node.classList.contains('r-wait') ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_SKIP;
-    }), found = [], node;
-    while ((node = walker.nextNode())) if (node.data.indexOf('█') >= 0 || node.data.indexOf('■■') >= 0) found.push(node);
+    /* 大多数文章没有方块，先整篇看一眼，不用逐个节点找 */
+    if (!/█|■■/.test(scope.textContent)) return;
+    var walker = document.createTreeWalker(scope, NodeFilter.SHOW_TEXT), found = [], node;
+    while ((node = walker.nextNode())) if (/█|■■/.test(node.data)) found.push(node);
     found.forEach(function (node) {
       var host = node.parentElement;
-      if (host.closest('.code, pre, tt, script, style, textarea, svg')) return;
+      if (host.closest('.r-wait, .code, pre, tt, script, style, textarea, svg')) return;
       var block = host.closest('p, td, li, div');
       if (block && block.querySelector('br')) {
         var text = block.textContent.replace(/\s/g, '');
@@ -302,23 +302,20 @@
     perLine = Math.max(16, Math.min(window.innerWidth - 40, parseFloat(root.style.getPropertyValue('--mw')) || 720) / 16);
   }
   function guess(node) {
-    if (node.rGuess === undefined) tally(node);
-    return node.rGuess;
+    if (node.rGuess !== undefined) return node.rGuess;
+    var text = node.textContent.length, extra = blocksIn(node) + (node.nodeName === 'P' ? 30 : node.nodeName === 'IMG' ? 260 : 0);
+    /* 还没打开的部分不占地方 */
+    $$('.r-wait', node).forEach(function (hidden) { text -= hidden.textContent.length; extra -= blocksIn(hidden); });
+    return node.rGuess = Math.ceil(text / perLine) * 29 + 16 + extra;
   }
-  /* 一次走完，每个元素都记下自己的估算值；不反复拼接文字 */
-  function tally(node) {
-    var length = 0, extra = node.nodeName === 'P' ? 30 : node.nodeName === 'IMG' ? 260 : 0;
-    for (var child = node.firstChild; child; child = child.nextSibling) {
-      if (child.nodeType === 3) length += child.length;
-      else if (child.nodeType === 1 && !child.classList.contains('r-wait')) { length += tally(child); extra += child.rExtra; }
-    }
-    node.rExtra = extra;
-    node.rGuess = Math.ceil(length / perLine) * 29 + 16 + extra;
-    return length;
-  }
+  function blocksIn(node) { return node.getElementsByTagName('p').length * 30 + node.getElementsByTagName('img').length * 260; }
   /* 把 host 的子元素按大约一屏半一组包起来。特别长的引用框、标签页、折叠块在内部再分一层 */
   function group(host, name) {
-    var made = [], box = null, height = 0, afterFloat = 1e9;
+    var made = [], box = null, height = 0, afterFloat = 1e9, floating = new Set();
+    $$('.block-right, .block-left, .floatright, .floatleft', host).forEach(function (el) {
+      while (el.parentElement !== host) el = el.parentElement;
+      floating.add(el);
+    });
     var close = function () { if (box) box.style.setProperty('--h', Math.round(height) + 'px'); box = null; height = 0; };
     Array.prototype.slice.call(host.childNodes).forEach(function (node) {
       var size = 0;
@@ -330,10 +327,12 @@
         /* 浮动图片旁边的文字必须和图片在同一段里才能环绕 */
         var fresh = afterFloat > 900 && (height > 1400 || (height > 500 && /^(H[1-6]|HR)$/.test(node.tagName)));
         if (fresh && node.tagName !== 'BR') close();
-        afterFloat = !folded && (isFloat(node) || node.querySelector('.block-right, .block-left, .floatright, .floatleft')) ? 0 : afterFloat + size;
+        afterFloat = !folded && (floating.has(node) || isFloat(node)) ? 0 : afterFloat + size;
       }
       if (!box) { box = document.createElement('div'); box.className = name; node.before(box); made.push(box); }
-      box.appendChild(node);
+      /* 普通的移动会把里面的框架拆掉重建；新的 WebView 可以原样搬过去 */
+      if (box.moveBefore && node.nodeType === 1 && (node.nodeName === 'IFRAME' || node.getElementsByTagName('iframe').length)) box.moveBefore(node, null);
+      else box.appendChild(node);
       height += size;
     });
     close();
@@ -410,7 +409,8 @@
   }
   /* 折叠块的标题在展开后会隐藏，改用整个折叠块的位置 */
   function target(el) { return el.classList.contains('collapsible-block-link') ? el.closest('.collapsible-block') : el; }
-  function topInset() { return parseFloat(getComputedStyle(root).getPropertyValue('--top')) || 0; }
+  /* 应用直接写在 html 的 style 上，不必算一遍样式 */
+  function topInset() { return parseFloat(root.style.getPropertyValue('--top')) || 0; }
   function readingLine() { return topInset() + 64; }
   /* 盯住压在阅读线上的那一段。滚动时不用任何计算，浏览器只在换段时通知一次 */
   var currentPart = null, watcher = null;
@@ -584,7 +584,9 @@
     var tab = event.target.closest('ul.yui-nav > li');
     if (tab) {
       event.preventDefault();
-      selectTab(tab.closest('.yui-navset'), Array.prototype.indexOf.call(tab.parentElement.children, tab));
+      var set = tab.closest('.yui-navset');
+      selectTab(set, Array.prototype.indexOf.call(tab.parentElement.children, tab));
+      showTab(set);
       return;
     }
     /* 成人内容提示：“继续”原本由 Wikidot 的脚本收起提示 */

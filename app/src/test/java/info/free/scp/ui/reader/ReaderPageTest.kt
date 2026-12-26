@@ -14,6 +14,18 @@ import org.robolectric.RobolectricTestRunner
 class ReaderPageTest {
     private val site = "https://scp-wiki-cn.wikidot.com"
 
+    /** 网站自己的功能框架在浏览器看到之前就去掉；作者嵌入的 HTML 块留着，滚到附近才加载。 */
+    @Test
+    fun onlyTheAuthorsOwnFramesReachTheBrowser() {
+        val own = "<iframe src=\"/scp-087/html/40c5-49\" class=\"html-block-iframe\"></iframe>"
+        val site = listOf(
+            "//interwiki.scpwikicn.com/styleFrame.html?priority=0&amp;css=a%3Eb", "https://scp-wiki-cn.wdfiles.com/local--code/credit%3Abackmodule/4", ""
+        ).joinToString("") { "<p><IFRAME style=\"display: none\" src=\"$it\">旧浏览器\n的提示</IFRAME></p>" }
+        assertEquals("<p></p><p></p><p></p><p>前</p><iframe loading=\"lazy\"" + own.removePrefix("<iframe") + "后", ReaderHtml.frames("$site<p>前</p>${own}后"))
+        val chosen = "<iframe loading=\"eager\" src=\"/a/html/b\"></iframe>"
+        assertEquals("作者写明的加载方式不改", chosen, ReaderHtml.frames(chosen))
+    }
+
     @Test
     fun linksGoToTheRightPlace() {
         assertEquals(ReaderLink.Previous, readerLinkTarget("scp-reader://previous"))

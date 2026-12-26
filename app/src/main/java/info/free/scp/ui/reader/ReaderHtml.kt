@@ -64,7 +64,7 @@ internal object ReaderHtml {
 
     /** 只和正文有关、比较费时的部分，结果可以缓存。 */
     fun prepare(body: String, traditional: Boolean, sizes: Map<String, Pair<Int, Int>> = emptyMap()): String =
-        images(secureLinks(if (traditional) toTraditional(body) else body), sizes)
+        images(frames(secureLinks(if (traditional) toTraditional(body) else body)), sizes)
 
     /** [body] 是 [prepare] 的结果。[author] 不为空时用原站和作者的样式，否则用应用的统一样式。 */
     fun compose(
@@ -102,7 +102,29 @@ internal object ReaderHtml {
         }
     }
 
+    /** 备用 WebView 空闲时先排这一小段：第一次用到中文字体和样式表比较慢，提前做掉，打开文章时就不用等。没有脚本，不会发消息。 */
+    fun warmUp(serif: Boolean) = "<!DOCTYPE html><html lang=\"zh\" class=\"${if (serif) "serif" else ""}\"><head>$VIEWPORT${sheet("frame.css")}${sheet("reader.css")}</head>" +
+        "<body><header class=\"r-head\"><h1><span class=\"no\">SCP-000</span>预热</h1></header><div id=\"page-content\"><p class=\"r-lead\"><strong>描述：</strong>项目编号，“引号”、Latin 123。</p></div>" +
+        "<script>document.body.offsetHeight</script></body></html>"
+
     private fun sheet(name: String) = "<link rel=\"stylesheet\" href=\"$ASSET_PATH$name\">"
+
+    private val embedded = Regex("<iframe\\b.*?</iframe\\s*>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+    private val siteOnly = Regex("interwiki|styleframe|backmodule|credit(%3A|:)|resize-iframe|translation(%3A|:)|licensing", RegexOption.IGNORE_CASE)
+
+    /**
+     * 跨站链接栏、返回按钮等功能框架在应用里没有意义。要在浏览器看到之前去掉：每个框架都要建一个完整的页面、
+     * 发一次请求，之后再删还要拆掉，比整理全文还慢。作者自己嵌入的 HTML 块保留，滚到附近才加载。
+     */
+    internal fun frames(html: String): String = embedded.replace(html) { match ->
+        val tag = match.value
+        val src = source.find(tag)?.groupValues?.get(1).orEmpty()
+        when {
+            src.isEmpty() || siteOnly.containsMatchIn(src) -> ""
+            " loading=" in tag -> tag
+            else -> "<iframe loading=\"lazy\"" + tag.substring("<iframe".length)
+        }
+    }
 
     private val image = Regex("<img\\b[^>]*>", RegexOption.IGNORE_CASE)
     private val source = Regex("\\bsrc=[\"']([^\"']*)", RegexOption.IGNORE_CASE)

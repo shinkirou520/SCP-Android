@@ -20,9 +20,10 @@ const DEVICES = {
 const SITE = 'https://scp-wiki-cn.wikidot.com/';
 
 /** 外部资源第一次从网络取并存下来，之后都从磁盘回放，前后两次测量的条件才一样。 */
-async function route(context, name, page) {
+async function route(context, name, page, warm) {
   await context.route('**/*', async r => {
     const url = r.request().url();
+    if (url === SITE + '__reader') return r.fulfill({ contentType: 'text/html; charset=utf-8', body: warm });
     if (url === SITE + name) return r.fulfill({ contentType: 'text/html; charset=utf-8', body: page });
     if (url.includes('/__reader/')) {
       const file = path.join(assets, url.split('/').pop());
@@ -46,16 +47,18 @@ async function route(context, name, page) {
   });
 }
 
-async function open(browser, name, mode, device, throttle) {
+/** [warm]：先在同一个标签页里打开这段 HTML，模拟应用预热过的 WebView。 */
+async function open(browser, name, mode, device, throttle, warm) {
   const d = DEVICES[device];
   const context = await browser.newContext({ viewport: { width: d.width, height: d.height }, deviceScaleFactor: throttle ? d.dpr : +(args.dpr || 1), hasTouch: true, isMobile: true });
-  await route(context, name, fs.readFileSync(path.join(html, `${name}-${mode}.html`), 'utf8'));
+  await route(context, name, fs.readFileSync(path.join(html, `${name}-${mode}.html`), 'utf8'), warm);
   const page = await context.newPage();
   const errors = [];
   page.on('pageerror', e => errors.push(e.message));
   const cdp = await context.newCDPSession(page);
   if (throttle) await cdp.send('Emulation.setCPUThrottlingRate', { rate: d.cpu });
   await cdp.send('Performance.enable');
+  if (warm) await page.goto(SITE + '__reader', { waitUntil: 'load' });
   await page.goto(SITE + name, { waitUntil: 'load', timeout: 60000 }).catch(e => errors.push(e.message.slice(0, 90)));
   return { context, page, cdp, errors };
 }
@@ -109,10 +112,10 @@ async function memory(browser) {
 }
 
 async function measure(name, mode, device) {
-  const samples = [];
+  const samples = [], warm = args.warm !== undefined && fs.readFileSync(path.join(html, '_warm.html'), 'utf8');
   for (let i = 0; i < runs + 1; i++) {
     const browser = await chromium.launch({ channel: 'chromium' }); // headless shell 不走合成器，滚动数据不准
-    const { context, page, cdp } = await open(browser, name, mode, device, true);
+    const { context, page, cdp } = await open(browser, name, mode, device, true, warm);
     await page.waitForFunction(() => performance.getEntriesByName('first-contentful-paint').length, null, { timeout: 10000 }).catch(() => { });
     const timing = await page.evaluate(() => ({
       fcp: performance.getEntriesByName('first-contentful-paint')[0]?.startTime || 0,

@@ -25,6 +25,7 @@ import androidx.webkit.WebViewFeature
 import info.free.scp.R
 import info.free.scp.SCPConstants.SCP_SITE_URL
 import info.free.scp.ScpApplication
+import info.free.scp.data.settings.AppSettings
 import org.json.JSONException
 import org.json.JSONObject
 import org.json.JSONTokener
@@ -47,6 +48,9 @@ class ReaderWebView(context: Context) : WebView(context) {
     /** 网页模式：直接浏览原站，页面内跳转不拦截。 */
     var webMode = false
         private set
+
+    /** 历史里的第一页是预热用的，打开真正的页面后要去掉，否则能“返回”到它。 */
+    private var warming = false
 
     val scrollRange: Int get() = (computeVerticalScrollRange() - height).coerceAtLeast(0)
 
@@ -88,6 +92,13 @@ class ReaderWebView(context: Context) : WebView(context) {
         settings.useWideViewPort = false
         val base = ReaderHtml.baseUrl(link)
         loadDataWithBaseURL(base, html, "text/html", "utf-8", base)
+    }
+
+    /** 只给备用的 WebView 用，见 [ReaderHtml.warmUp]。 */
+    internal fun warmUp(serif: Boolean) {
+        warming = true
+        val base = SCP_SITE_URL + ReaderHtml.ASSET_PATH.trimEnd('/')
+        loadDataWithBaseURL(base, ReaderHtml.warmUp(serif), "text/html", "utf-8", base)
     }
 
     fun showSite(url: String) {
@@ -177,6 +188,13 @@ class ReaderWebView(context: Context) : WebView(context) {
             if (webMode) onWebPage?.invoke(url, true, false)
         }
 
+        override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) {
+            if (warming && ReaderHtml.ASSET_PATH.trimEnd('/') !in url) {
+                warming = false
+                view.clearHistory()
+            }
+        }
+
         override fun onPageFinished(view: WebView, url: String) {
             if (webMode) onWebPage?.invoke(url, false, pageFailed)
         }
@@ -201,14 +219,20 @@ class ReaderWebView(context: Context) : WebView(context) {
     }
 }
 
-/** 始终备着一个建好的 WebView，打开文章时省掉一两百毫秒的初始化。 */
+/** 始终备着一个建好的 WebView，打开文章时省掉一两百毫秒的初始化。只在主线程使用。 */
 object WebViewPool {
     private var spare: ReaderWebView? = null
+
+    /** 渲染进程已经用过中文字体；所有 WebView 共用一个渲染进程，做一次就够。 */
+    private var warmed = false
 
     /** 等首帧或转场动画过后、主线程空闲时再建。 */
     fun prewarmWhenIdle() {
         Looper.myQueue().addIdleHandler {
-            if (spare == null) spare = ReaderWebView(MutableContextWrapper(ScpApplication.context))
+            if (spare == null) spare = ReaderWebView(MutableContextWrapper(ScpApplication.context)).also {
+                if (!warmed) it.warmUp(AppSettings.state.value.reader.serif)
+                warmed = true
+            }
             false
         }
     }
@@ -241,6 +265,7 @@ object WebViewPool {
 
     /** 所有 WebView 共用一个渲染进程，它没了，备用的那个也不能再用。 */
     internal fun discard(view: ReaderWebView) {
+        warmed = false
         if (spare === view) {
             spare = null
             view.destroy()

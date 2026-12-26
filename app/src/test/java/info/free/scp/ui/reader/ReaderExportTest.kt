@@ -23,6 +23,7 @@ class ReaderExportTest {
         val target = File(source, "html").apply { mkdirs() }
         val timing = StringBuilder()
         val files = File(source).listFiles { file -> file.extension == "html" }.orEmpty().sorted()
+        File(target, "_warm.html").writeText(ReaderHtml.warmUp(serif = false))
         repeat(2) { files.forEach { compose(it, false) } } // 先让 JIT 热起来，再计时
         files.forEach { file ->
             val name = file.nameWithoutExtension
