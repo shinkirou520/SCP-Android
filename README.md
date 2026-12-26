@@ -35,6 +35,7 @@ SCP 基金会中文站的第三方 Android 阅读客户端，为自用的手机�
 | [架构](docs/architecture.md) | 包结构、导航、阅读页、数据流 |
 | [阅读页性能](docs/reader-performance.md) | 渲染改动前后的数据和测量方法 |
 | [正文搜索性能](docs/search-performance.md) | 搜索耗时，以及为什么不建索引 |
+| [优化报告](docs/optimization-report.md) | 2026 年 12 月的改动、数据和待真机验证的项目 |
 | [数据库](docs/database.md) | 表结构、迁移和数据来源 |
 | [构建与安装](docs/build-and-release.md) | 环境、签名、数据迁移、数据 Release |
 | [开发约定](docs/contributing.md) | 代码与测试约定 |
