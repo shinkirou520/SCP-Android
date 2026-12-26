@@ -23,9 +23,15 @@
 
 日常使用请装 release 包，debug 包没有经过 R8，滚动和启动都明显更慢。
 
+依赖和插件的版本都在 `gradle/libs.versions.toml`，`app/build.gradle` 只引用名字。仓库地址集中在 `settings.gradle`。
+
+## 自动检查
+
+`.github/workflows/check.yml` 在推送和 Pull Request 时跑单元测试、lint 和 release 构建，三项各自独立，失败时可以下载报告。不需要任何密钥，因此那里构建的 release 包用的是临时的 debug 签名，只用来确认能编译，不保存安装包。
+
 ## 签名
 
-没有配置密钥时，release 包用本机的 debug 密钥签名，可以直接安装。换一台电脑构建，签名就不同，无法覆盖安装。要长期使用，先生成一个自己的密钥并备份好：
+没有配置密钥时，release 包用本机的 debug 密钥签名，可以直接安装，版本号带 `-local`（在“我的 → 关于”里能看到）。换一台电脑构建，签名就不同，无法覆盖安装。要长期使用，先生成一个自己的密钥并备份好：
 
 ```bash
 keytool -genkeypair -v -keystore scp.jks -alias scp -keyalg RSA -keysize 4096 -validity 36500
@@ -38,6 +44,12 @@ storeFile=scp.jks
 storePassword=……
 keyAlias=scp
 keyPassword=……
+```
+
+要把安装包发给别人时加上 `-Pdistribution`，没有配置密钥就会停下，不会误发 debug 签名的包：
+
+```bash
+./gradlew :app:assembleRelease -Pdistribution
 ```
 
 ## 从原版迁移数据

@@ -1,0 +1,49 @@
+name: 检查
+
+on:
+  push:
+  pull_request:
+
+# 同一分支有新提交时，旧的不用再跑
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: 单元测试
+            task: ":app:testDebugUnitTest"
+          - name: Lint
+            task: ":app:lintDebug"
+          - name: Release 构建
+            task: ":app:assembleRelease"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@v6
+      - name: 安装 Android SDK
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.2" > /dev/null
+      - name: ${{ matrix.name }}
+        run: ./gradlew ${{ matrix.task }} --continue
+      - name: 保存报告
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: 报告-${{ strategy.job-index }}
+          path: |
+            app/build/reports
+            app/build/test-results
+          if-no-files-found: ignore

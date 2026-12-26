@@ -21,6 +21,8 @@ JVM 测试在 `app/src/test`。
 ./gradlew :app:assembleRelease   # 改了依赖、资源或 R8 规则时
 ```
 
+推送后 GitHub Actions 会把这三项再跑一遍，见[自动检查](build-and-release.md#自动检查)。
+
 提交信息用 `feat:`、`fix:`、`refactor:`、`docs:` 前缀，一次提交只做一件事。
 
 ## 数据与内容
