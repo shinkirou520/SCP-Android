@@ -5,7 +5,7 @@
 ```
 MainActivity ─ ScpApp ─ AppScaffold（底栏 / 侧边栏）─ NavDisplay
                                                         │
-        各页面 Composable ── ViewModel / produceState ── data/* 仓库 ── Room、Retrofit、偏好
+        各页面 Composable ── ViewModel / produceState ── data/* 仓库 ── Room、OkHttp、偏好
 ```
 
 ## 1. 包结构
@@ -16,21 +16,32 @@ MainActivity ─ ScpApp ─ AppScaffold（底栏 / 侧边栏）─ NavDisplay
 | --- | --- |
 | 顶层 | `MainActivity`（唯一的 Activity，处理启动画面和外部链接）、`ScpApplication`、`Startup`（冷启动工作）、`ScpWidgetProvider` |
 | `ui/nav` | `Route` 与 `Tab`、每个标签页一条返回栈的 `Navigator`、宽屏双栏 `ListDetailScene` |
-| `ui/reader` | 阅读页：`ReaderScreen`、`ReaderWebView`、`ReaderHtml`、栏、面板、评论、长图、Wikidot 登录 |
+| `ui/reader` | 阅读页（见[第 4 节](#4-阅读页)）、AI 解读面板 `Analysis*`、评论、长图、Wikidot 登录 |
 | `ui/home`、`browse`、`library`、`tag`、`user` | 首页，目录/搜索/榜单/随机，书架，标签，我的/设置/本地数据/草稿/发现 |
 | `ui/common`、`ui/theme` | 共用组件、弹窗、文档操作；配色、字体、形状 |
 | `data/catalog` | 目录、标签、上下篇、标题和正文搜索。SQL 集中在 `CatalogSql` |
 | `data/detail` | 正文（本地优先）、评论 |
 | `data/reading` | 收藏、已读、待读、历史、阅读位置 |
 | `data/feed`、`discover`、`draft` | 最近更新和榜单、游戏和传送门、草稿 |
-| `data/update`、`backup` | 数据 Release 下载与合并、个人数据备份与恢复 |
+| `data/update` | 数据 Release：`DataUpdates` 安排先后和取消，`ManifestStore` 取清单，`UpdateDownloads` 下载，`UpdateInstaller` 安装，`DataUpdateState` 是界面看到的状态 |
+| `data/backup` | 个人数据备份与恢复 |
 | `data/ai` | AI 功能：三种协议的客户端、密钥和设置、文章分析与引文核对、智能搜索。见[第 9 节](#9-ai-功能) |
 | `data/settings` | `AppSettings`：界面与阅读设置，`StateFlow` 是唯一数据源 |
 | `db`、`bean`、`service`、`util` | Room 数据库、实体与 DTO、网络客户端、工具 |
 
 ## 2. 启动
 
-`ScpApplication` 只启动 `Startup.run`，恢复备份、安装或更新目录库都在 IO 线程进行，界面先显示。仓库在 `Startup.await()` 之后才打开数据库，避免和文件替换抢时间。首帧之后主线程空闲时预建一个 WebView（`WebViewPool`）。
+`ScpApplication` 只启动 `Startup.run`。冷启动的工作都在 IO 线程，分三步，各自就绪：
+
+| 步骤 | 做什么 | 谁在等 |
+| --- | --- | --- |
+| 用户数据 | 恢复待导入的备份，迁移旧设置 | 整个界面（`Startup.ready`），启动画面最多留 600 毫秒 |
+| 目录库 | 安装更新或内置目录 | 目录、搜索、首页的目录部分（`awaitCatalog`） |
+| 正文库 | 安装整库、检查能否打开，和目录库同时进行 | 本地正文和正文搜索（`awaitDetail`） |
+
+仓库在对应的一步完成之后才打开数据库，所以不会碰到正在替换的文件。某一步失败也算就绪：读取会得到空结果或改为联网，并提示用户。数据更新检查等三步都完成、再过 3 秒才做。每一步用了多久写在日志里：`adb logcat -s ScpStartup`。
+
+首帧之后主线程空闲时预建一个 WebView（`WebViewPool`），并先排一小段中文，见[阅读页性能](reader-performance.md#预热-webview-值不值)。
 
 Activity 自己处理旋转、分屏、折叠和日夜切换（见 Manifest 的 `configChanges`），所以阅读中的 WebView 不会重建。
 
@@ -44,24 +55,37 @@ Activity 自己处理旋转、分屏、折叠和日夜切换（见 Manifest 的 
 
 ## 4. 阅读页
 
+代码按职责分开：
+
+| 文件 | 内容 |
+| --- | --- |
+| `ReaderScreen` | 摆放各部分：网页、栏、面板、弹窗 |
+| `ReaderPageState` | 这一页的状态：滚动、目录、当前面板 |
+| `ReaderPage`、`ReaderWebView`、`ReaderHtml`、`ReaderScript` | 网页容器、WebView、拼出 HTML、接起脚本 |
+| `ReaderBars`、`ReaderActions`、`ReaderSidePanel`、`ReaderLinks` | 上下栏、收藏等操作、侧边面板、链接去向 |
+
 - `ReaderWebView` 自己滚动并铺满屏幕，Compose 的栏盖在上面，长文滚动不触发正文布局。
 - `ReaderHtml.compose` 拼出整页 HTML，颜色、字号、行距、栏高写成 CSS 变量。样式和脚本在 `assets/reader/`，由 `shouldInterceptRequest` 在 `/__reader/` 下提供。页面 origin 是中分站，因此相对链接和图片正常。
+- 脚本在 `assets/reader/js/` 下按职责分成几个文件，由 `ReaderScript` 按文件名的顺序接成一个 `reader.js`，外面包一层函数，页面只请求一次。文件之间直接共用名字，新文件的编号决定先后。
 - 脚本通过 `addWebMessageListener("scpReader")` 发消息，只接受该 origin 的主框架。调整排版时只改 CSS 变量，不重新加载。
 - 应用动作用 `scp-reader://` 链接（标签、上下篇），其余链接由 `readerLinkTarget` 判断是打开文档还是交给浏览器。
 - `frame.css` 是应用自己的部分（页眉、页尾、浮窗），`reader.css` 是统一样式。原版样式不加载 `reader.css`，改用原站页面里的 `<style>`（`AuthorStyles` 取回并缓存），并搭出 Wikidot 的外层结构；`reader.js` 此时只做交互，不改结构。
 - `reader.js` 给项目信息、收容措施、对话、涂抹等结构加类名，只包裹，不改文字。长文切成若干 `.r-sec`，屏幕外的由 `content-visibility` 跳过排版，空闲时再逐段量出实际高度，进度才准确。
-- `ArticleLoader` 在内存里保留最近几篇和处理好的正文，并预取下一篇。图片、字体、样式表经 `ReaderResources` 走 `MediaCache`，和图片查看器共用一份磁盘缓存。
+- `ArticleLoader` 把最近的文章和处理好的正文留在 `ReaderCache`。容量按设备内存定，按文字实际占用计算；本地正文安装、更新或删除后整个作废；系统内存紧张时减半或清空，同时交出备用的 WebView。
+- 打开 3 秒后，读过四成或停留半分钟才准备下一篇（`Prefetch`）：先用本地正文，省电、省流量或用户关掉移动网络预加载时不联网，离开页面就取消。
+- 图片、字体、样式表经 `ReaderResources` 走 `MediaCache`，和图片查看器共用一份磁盘缓存。
 - 性能数据和测量方法见[阅读页性能](reader-performance.md)。
 - 两栏随滚动收起和展开的规则在 `ReadingBarsPolicy`，进度换算在 `ReadingScroll`，都是纯逻辑，有测试。
-- 阅读位置存为“比例|时间|锚点”，换字号或换设备宽度后仍能回到原段落。
+- 阅读位置存为“比例|时间|锚点”，换字号或换设备宽度后仍能回到原段落。`ReadingPositions` 常驻内存，两秒内的更新合并成一次写入，超过 300 篇时淘汰最久没读的；离开页面或退到后台时，再向页面要一次最后的位置。
+- 滚动位置、栏的显隐、AI 的流式输出和输入框里的字都变得很频繁，只在用到的那一小块里读，不能让 `ReaderScreen` 跟着重组。`RecompositionTest` 守住这一点。
 - 渲染进程被系统回收时重新加载当前文章，应用不会跟着崩溃。
 - 网页模式直接打开原站，原站页面由 WebView 自动加深。
 
 ## 5. 数据流
 
 - **目录**：内置库可离线使用，见[数据库](database.md)。旧目录库没有 `scp_page`、`scp_tag` 表时自动退回只用 `scps`。
-- **正文**：先查本地正文库，没有就由 `SitePage` 解析中文站的页面，标题、标签和作者样式一起取到。只有中文站返回 404 才算“页面不存在”；页面在但正文为空（成人内容警告页等）时提示改用网页模式。
-- **正文搜索**：把正文库按 rowid 切片并行扫描，边扫边出结果。不建索引，不占额外空间。
+- **正文**：先查本地正文库，没有就由 `SitePage` 解析中文站的页面，标题、标签和作者样式一起取到。网页经 `SitePageSource` 下载，几处同时要同一页时只下载一次，都不要了才取消。只有中文站返回 404 才算“页面不存在”；页面在但正文为空（成人内容警告页等）时提示改用网页模式。
+- **正文搜索**：把正文库按 rowid 切片并行扫描，边扫边出结果，凑够 500 条就停。不建索引，不占额外空间，理由和数据见[正文搜索性能](search-performance.md)。
 - **评论**：直接解析中分站讨论区，需要登录 Wikidot。登录在应用内网页完成，Cookie 存在 `credentials` 偏好，不进入备份。
 - **最近更新、榜单**：`FeedRepository` 解析中文站的列表页，只能联网获取。
 
@@ -120,7 +144,7 @@ Activity 自己处理旋转、分屏、折叠和日夜切换（见 Manifest 的 
 | OpenAI | `/chat/completions`，兼容这一协议的第三方服务也能用 | `reasoning_effort` |
 | Gemini | `/v1beta/models/{模型}:streamGenerateContent` | `thinkingLevel` |
 
-请求和流式解析都在 `AiProtocol`，`AiClient` 负责重试、取消和降档：查到的档位过时、被拒绝时逐档降低，并在结果里说明。接口字段变动时只改 `AiProtocol`。
+每家服务一个文件，实现 `ProviderProtocol`：地址、认证、请求体、流式解析和模型列表。`AiProtocol` 只放共用部分并分派，`AiClient` 负责重试、取消和降档：查到的档位过时、被拒绝时逐档降低，并在结果里说明。接口字段变动时只改对应的那个文件。
 
 读取和关闭响应都会碰网络，Android 上在主线程做会直接闪退。从界面发起的请求用 `Call.fetch`，它全程在 IO 线程；JVM 测试不会自己发现这类问题，由 `AiClientTest.neverTouchesTheNetworkOnTheCallingThread` 检查。
 
