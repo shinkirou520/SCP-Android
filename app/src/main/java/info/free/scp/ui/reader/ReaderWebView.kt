@@ -229,6 +229,14 @@ object WebViewPool {
         view.onAsk = null
         view.stopLoading()
         view.destroy()
+        // 渲染进程里的回调可能晚一点才放开这个 WebView，先让它不再牵着 Activity
+        (view.context as? MutableContextWrapper)?.baseContext = ScpApplication.context
+    }
+
+    /** 内存紧张时交出备用的那个，下次回到应用或打开文章后再备。 */
+    internal fun releaseSpare() {
+        spare?.destroy()
+        spare = null
     }
 
     /** 所有 WebView 共用一个渲染进程，它没了，备用的那个也不能再用。 */

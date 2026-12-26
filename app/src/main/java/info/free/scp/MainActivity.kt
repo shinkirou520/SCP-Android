@@ -44,6 +44,11 @@ class MainActivity : ComponentActivity() {
                 ScpApp(pendingLink) { pendingLink.value = null }
             }
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        // 在后台时可能因为内存紧张交还了，回来再备一个
         window.decorView.post(WebViewPool::prewarmWhenIdle)
     }
 

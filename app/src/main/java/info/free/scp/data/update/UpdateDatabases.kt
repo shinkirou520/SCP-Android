@@ -7,6 +7,7 @@ import android.util.Log
 import androidx.room.RoomDatabase
 import info.free.scp.SCPConstants.DETAIL_DB_NAME
 import info.free.scp.SCPConstants.SCP_DB_NAME
+import info.free.scp.data.detail.DetailRepository
 import info.free.scp.db.DetailDatabase
 import info.free.scp.db.ScpDatabase
 import java.io.File
@@ -303,25 +304,30 @@ internal class UpdateDatabases(private val context: Context) {
             return@synchronized
         }
         DetailDatabase.ready = true
+        DetailRepository.contentChanged()
     }
 
     fun withDetailTarget(merge: (File) -> Unit) {
-        withDetailPartTarget(detailFile, detailReady, ::newDatabaseTemp) { target ->
-            if (target == detailFile) {
-                val room = DetailDatabase.getInstance() ?: error("本地正文库尚未就绪")
-                room.openHelper.writableDatabase
-                merge(target)
-                runCatching { checkpointDetail(target) }.onFailure {
-                    Log.w(UPDATE_LOG, "Detail WAL checkpoint deferred", it)
+        try {
+            withDetailPartTarget(detailFile, detailReady, ::newDatabaseTemp) { target ->
+                if (target == detailFile) {
+                    val room = DetailDatabase.getInstance() ?: error("本地正文库尚未就绪")
+                    room.openHelper.writableDatabase
+                    merge(target)
+                    runCatching { checkpointDetail(target) }.onFailure {
+                        Log.w(UPDATE_LOG, "Detail WAL checkpoint deferred", it)
+                    }
+                } else {
+                    DetailDatabase.builder(context, target.name).setJournalMode(RoomDatabase.JournalMode.TRUNCATE)
+                        .build().useRoom { it.openHelper.writableDatabase }
+                    merge(target)
+                    checkpointBeforeSwap(target)
                 }
-            } else {
-                DetailDatabase.builder(context, target.name).setJournalMode(RoomDatabase.JournalMode.TRUNCATE)
-                    .build().useRoom { it.openHelper.writableDatabase }
-                merge(target)
-                checkpointBeforeSwap(target)
             }
+            DetailDatabase.ready = true
+        } finally {
+            DetailRepository.contentChanged()
         }
-        DetailDatabase.ready = true
     }
 
     private fun checkpointDetail(file: File) {

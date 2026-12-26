@@ -1,6 +1,5 @@
 package info.free.scp.ui.reader
 
-import android.util.LruCache
 import info.free.scp.ScpApplication
 import info.free.scp.data.catalog.CatalogEntry
 import info.free.scp.data.catalog.CatalogRepository
@@ -29,14 +28,12 @@ internal class LoadedArticle(
 
 /** 取一篇文章和它的上下篇，并把正文处理成可以直接显示的样子。最近几篇留在内存里，预取的下一篇也放在这里。 */
 internal object ArticleLoader {
-    private val articles = LruCache<String, LoadedArticle>(6)
-    private val bodies = object : LruCache<String, String>(6_000_000) {
-        override fun sizeOf(key: String, value: String) = value.length + 1
-    }
+    internal val cache by lazy { ReaderCache(ReaderCache.capacity(ScpApplication.context), DetailRepository::revision) }
 
-    fun peek(link: String): LoadedArticle? = articles.get(normalizeLink(link))
+    fun peek(link: String): LoadedArticle? = cache.article(normalizeLink(link))
 
     suspend fun load(link: String, forceOnline: Boolean = false, onEntry: (CatalogEntry?) -> Unit = {}): LoadedArticle = coroutineScope {
+        val since = cache.now()
         val entry = async { CatalogRepository.byLink(link) }
         val body = async { if (forceOnline) DetailRepository.loadOnline(link) else DetailRepository.load(link) }
         val tags = async { CatalogRepository.tagsOf(link) }
@@ -51,15 +48,15 @@ internal object ArticleLoader {
             .ifEmpty { parseTags((result as? DetailReadResult.Hit)?.tags) }
             .ifEmpty { if (found == null && result is DetailReadResult.Hit) DetailRepository.loadOnlineTags(link) else emptyList() }
         LoadedArticle(found, result, shownTags, previous.await(), next.await()).also {
-            if (result is DetailReadResult.Hit) articles.put(normalizeLink(link), it)
+            if (result is DetailReadResult.Hit) cache.keep(normalizeLink(link), it, since)
         }
     }
 
     /** 处理好的正文：繁简转换、图片属性、https。换字号、换主题、返回上一篇都直接用现成的。 */
     suspend fun body(link: String, html: String, traditional: Boolean): String {
         val key = "${normalizeLink(link)}|$traditional|${html.hashCode()}"
-        return bodies.get(key) ?: withContext(Dispatchers.Default) {
-            ReaderHtml.prepare(html, traditional, ImageSizes.load(link)).also { bodies.put(key, it) }
+        return cache.body(key) ?: withContext(Dispatchers.Default) {
+            ReaderHtml.prepare(html, traditional, ImageSizes.load(link)).also { cache.keepBody(key, it) }
         }
     }
 
@@ -69,10 +66,7 @@ internal object ArticleLoader {
     }
 
     /** 量到新的图片尺寸后，下次打开要重新拼。 */
-    internal fun forgetBody(link: String) {
-        val prefix = normalizeLink(link) + "|"
-        bodies.snapshot().keys.filter { it.startsWith(prefix) }.forEach(bodies::remove)
-    }
+    internal fun forgetBody(link: String) = cache.forgetBodies(normalizeLink(link) + "|")
 }
 
 /** 图片加载过一次就记下真实尺寸，再打开时先留好位置，正文不会跳。 */

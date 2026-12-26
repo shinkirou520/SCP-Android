@@ -5,10 +5,20 @@ import info.free.scp.db.DetailDatabase
 import info.free.scp.util.normalizeLink
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicInteger
 
 /** 正文：本地库优先，没有时取中文站的页面。 */
 internal object DetailRepository {
     private val site by lazy { SitePage() }
+    private val changes = AtomicInteger()
+
+    /** 本地正文每变一次加一，缓存据此作废。 */
+    val revision: Int get() = changes.get()
+
+    /** 本地正文库装入、更新或删除了内容。 */
+    fun contentChanged() {
+        changes.incrementAndGet()
+    }
 
     suspend fun load(link: String): DetailReadResult =
         loadOffline(link).takeIf { it is DetailReadResult.Hit } ?: loadOnline(link)
