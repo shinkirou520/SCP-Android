@@ -28,6 +28,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
+import org.json.JSONObject
 
 sealed interface ReaderContent {
     data object Loading : ReaderContent
@@ -166,6 +167,11 @@ class ReaderViewModel(val link: String, initialTitle: String, private var opened
         }
     }
 
+    /** 离开这一页（打开了别的文章或返回）：读到的位置马上存好。 */
+    fun onHidden() {
+        ReadingPositions.instance.flush()
+    }
+
     /** 返回 false 表示原页面的样式取不到。 */
     suspend fun setOriginal(original: Boolean): Boolean {
         val author = state.value.author ?: if (original) AuthorStyles.fetch(link) ?: return false else null
@@ -201,7 +207,17 @@ class ReaderViewModel(val link: String, initialTitle: String, private var opened
 
     fun setTraditional(traditional: Boolean) = mutableState.update { it.copy(traditional = traditional) }
 
-    fun savePosition(fraction: Float, anchor: String) {
+    /** 页面发来的 `{fraction, anchor}`。 */
+    fun savePosition(message: JSONObject) =
+        savePosition(message.optDouble("fraction", 0.0).toFloat(), message.optString("anchor").replace("|", ""))
+
+    /** 离开页面或退到后台时的最后一次，不等合并，马上写。 */
+    fun saveLastPosition(message: JSONObject?) {
+        message?.let(::savePosition)
+        ReadingPositions.instance.flush()
+    }
+
+    private fun savePosition(fraction: Float, anchor: String) {
         position = fraction to anchor
         ReadingPositions.instance.save(link, fraction, anchor)
     }

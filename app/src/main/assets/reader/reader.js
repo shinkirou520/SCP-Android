@@ -640,6 +640,8 @@
     go: function (index) { if (headings[index]) scrollToElement(headings[index], false); },
     restore: function (fraction, anchor) { restoring = { fraction: fraction, anchor: anchor }; restore(); },
     quote: function (text) { return showQuote(text); },
+    /* 滚动后还没来得及发出去的位置；没有时为空。离开页面时问一次 */
+    where: function () { return waiting && !whole ? JSON.stringify(position()) : ''; },
     top: function () { touched = true; touches++; window.scrollTo({ top: 0, behavior: window.scrollY < 12000 ? 'smooth' : 'auto' }); },
     expandAll: function () { $$('.collapsible-block').forEach(function (block) { setFold(block, true); }); measureParts(); },
     /* 截长图前把全部段落和图片都排出来；返回还没加载完的图片数。结束后回到原来读到的地方 */

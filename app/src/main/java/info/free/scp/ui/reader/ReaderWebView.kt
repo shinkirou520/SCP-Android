@@ -8,6 +8,7 @@ import android.graphics.Color
 import android.graphics.Rect
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
 import android.os.Looper
 import android.view.ActionMode
 import android.view.Menu
@@ -26,10 +27,10 @@ import info.free.scp.R
 import info.free.scp.SCPConstants.SCP_SITE_URL
 import info.free.scp.ScpApplication
 import info.free.scp.data.settings.AppSettings
+import java.io.IOException
 import org.json.JSONException
 import org.json.JSONObject
 import org.json.JSONTokener
-import java.io.IOException
 
 /** 整屏滚动的 WebView。外层只读取滚动位置，不参与布局，长文滚动时 Compose 不重组正文。 */
 @SuppressLint("SetJavaScriptEnabled", "ViewConstructor")
@@ -99,6 +100,14 @@ class ReaderWebView(context: Context) : WebView(context) {
         warming = true
         val base = SCP_SITE_URL + ReaderHtml.ASSET_PATH.trimEnd('/')
         loadDataWithBaseURL(base, ReaderHtml.warmUp(serif), "text/html", "utf-8", base)
+    }
+
+    /** 滚动停下一会儿才会发来位置，离开时可能还有一次没发：主动问一下。没有时回答 null。 */
+    fun askPosition(onAnswer: (JSONObject?) -> Unit) {
+        if (webMode) return onAnswer(null)
+        evaluateJavascript("window.Reader&&Reader.where?Reader.where():''") { result ->
+            onAnswer((JSONTokener(result).nextValue() as? String)?.takeIf { it.isNotEmpty() }?.let(::JSONObject))
+        }
     }
 
     fun showSite(url: String) {
@@ -225,6 +234,7 @@ object WebViewPool {
 
     /** 渲染进程已经用过中文字体；所有 WebView 共用一个渲染进程，做一次就够。 */
     private var warmed = false
+    private const val LAST_WORDS = 500L
 
     /** 等首帧或转场动画过后、主线程空闲时再建。 */
     fun prewarmWhenIdle() {
@@ -244,13 +254,38 @@ object WebViewPool {
         return view
     }
 
+    /** 离开阅读页：先问页面最后读到哪里，得到回答再销毁；页面没有回应也不会一直留着。 */
+    fun release(view: ReaderWebView, onPosition: (JSONObject) -> Unit) {
+        detach(view)
+        var alive = true
+        val finish = Runnable {
+            if (alive) destroy(view)
+            alive = false
+        }
+        view.askPosition { position ->
+            if (alive && position != null) onPosition(position)
+            finish.run()
+        }
+        // View.postDelayed 在视图移出窗口后不会执行
+        Handler(Looper.getMainLooper()).postDelayed(finish, LAST_WORDS)
+    }
+
+    /** 登录页等没有阅读位置的地方，直接销毁。 */
     fun release(view: ReaderWebView) {
+        detach(view)
+        destroy(view)
+    }
+
+    private fun detach(view: ReaderWebView) {
         view.onScroll = null
         view.onMessage = null
         view.onLink = null
         view.onWebPage = null
         view.onRendererGone = null
         view.onAsk = null
+    }
+
+    private fun destroy(view: ReaderWebView) {
         view.stopLoading()
         view.destroy()
         // 渲染进程里的回调可能晚一点才放开这个 WebView，先让它不再牵着 Activity

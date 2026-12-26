@@ -3,12 +3,6 @@ package info.free.scp.ui.reader
 import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.BackHandler
-import androidx.compose.ui.window.DialogProperties
-import androidx.compose.runtime.FloatState
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.Text
-import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.AlertDialog
 import androidx.activity.compose.LocalActivity
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
@@ -20,7 +14,6 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
@@ -34,14 +27,20 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsTopHeight
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CloudOff
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.FloatState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -59,6 +58,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import info.free.scp.SCPConstants.SCP_SITE_URL
@@ -217,15 +219,16 @@ fun ReaderScreen(link: String, title: String, quote: String = "") {
                 when (message.optString("t")) {
                     "ready" -> onReady()
                     // 截长图时在自动滚动，不是读到了那里
-                    "position" -> if (!capturing) model.savePosition(
-                        message.optDouble("fraction", 0.0).toFloat(), message.optString("anchor").replace("|", ""))
+                    "position" -> if (!capturing) model.savePosition(message)
                     "sizes" -> model.saveImageSizes(ImageSizes.parse(message.optJSONArray("list")))
                     "image" -> image = message.optString("src")
                     "tap" -> scroll.barsVisible = !scroll.barsVisible
                 }
             }
-            onDispose { }
+            onDispose { model.onHidden() }
         }
+        // 退到后台后随时可能被系统结束，先把位置存好
+        LifecycleEventEffect(Lifecycle.Event.ON_STOP) { web.askPosition { model.saveLastPosition(it) } }
 
         val setOriginal: (Boolean) -> Unit = { original ->
             scope.launch { if (!model.setOriginal(original)) context.toast("没能取到原页面的样式，请检查网络") }
@@ -328,7 +331,7 @@ fun ReaderScreen(link: String, title: String, quote: String = "") {
                 val contentAlpha by animateFloatAsState(if (pageReady || isWeb) 1f else 0f, label = "article")
                 AndroidView(
                     factory = { web },
-                    onRelease = WebViewPool::release,
+                    onRelease = { released -> WebViewPool.release(released, model::saveLastPosition) },
                     modifier = Modifier.fillMaxSize()
                         // 原站页面自己没有留白，网页模式下要让开上下栏
                         .padding(
