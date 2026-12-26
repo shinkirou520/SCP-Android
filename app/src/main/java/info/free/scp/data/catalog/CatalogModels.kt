@@ -85,10 +85,6 @@ enum class Category(
     OFFSET("附录分页", "长文的分页内容", CategorySection.REFERENCE, Grouping.NONE, ScpType.SAVE_OFFSET);
 
     val types: List<Int> = types.toList()
-
-    companion object {
-        fun ofType(type: Int): Category? = entries.firstOrNull { type in it.types }
-    }
 }
 
 /** [Category] 下的一组。[key] 的含义取决于 [Grouping]：千位、子类型、分部名或文档类型。 */

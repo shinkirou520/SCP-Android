@@ -25,10 +25,6 @@ interface DetailDao {
     /** 系统的 lower() 经过 ICU，要把整篇正文转一遍，只在关键词有大小写之分时用。 */
     @Query("SELECT link FROM scp_detail WHERE rowid BETWEEN :from AND :to AND instr(lower(detail), lower(:keyword)) > 0 ORDER BY rowid")
     fun linksContainingAnyCase(keyword: String, from: Long, to: Long): List<String>
-
-    /** 只读行头判断有没有正文，不把整篇 HTML 读出来。 */
-    @Query("SELECT link FROM scp_detail WHERE link IN (:links) AND typeof(detail) = 'text'")
-    fun linksWithBody(links: List<String>): List<String>
 }
 
 /** 中文、数字和标点没有大小写，两种查法结果相同。 */

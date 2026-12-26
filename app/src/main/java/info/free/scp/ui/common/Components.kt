@@ -417,11 +417,6 @@ fun SkeletonRows(count: Int, modifier: Modifier = Modifier) {
 }
 
 @Composable
-fun FullScreen(padding: PaddingValues, content: @Composable () -> Unit) {
-    Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) { content() }
-}
-
-@Composable
 fun SearchField(
     query: String,
     onQueryChange: (String) -> Unit,

@@ -32,7 +32,6 @@ object SCPConstants {
         const val SAVE_WANDER_CN = 22
         const val SAVE_INTERNATIONAL = 23
         const val SAVE_INFO_PAGE = 24
-        const val SAVE_TALES_BY_TIME = 101
         const val SAVE_OFFSET = 100
     }
 
